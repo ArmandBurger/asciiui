@@ -1,4 +1,5 @@
 #include "menu_ui.h"
+#include "platform.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -12,82 +13,172 @@ enum {
     MAIN_ITEM_COUNT = 4
 };
 
-enum {
-    SIM_ITEM_PRESET = 0,
-    SIM_ITEM_VIZ = 1,
-    SIM_ITEM_PALETTE = 2,
-    SIM_ITEM_QUALITY = 3,
-    SIM_ITEM_SPIGOT = 4,
-    SIM_ITEM_GRAVITY = 5,
-    SIM_ITEM_VISCOSITY = 6,
-    SIM_ITEM_LOGO_OBS = 7,
-    SIM_ITEM_HUD = 8,
-    SIM_ITEM_PAUSE = 9,
-    SIM_ACTION_CLEAR_WALLS = 10,
-    SIM_ACTION_RESET = 11,
-    SIM_ACTION_BACK = 12,
-    SIM_ITEM_COUNT = 13
-};
+typedef enum {
+    ROW_CYCLE = 0,
+    ROW_SLIDER = 1,
+    ROW_TOGGLE = 2
+} RowKind;
 
-#ifdef PLATFORM_WEB
-enum {
-    SET_CHARSET = 0,
-    SET_THEME = 1,
-    SET_CELL_SCALE = 2,
-    SET_SHADOW_DEPTH = 3,
-    SET_BACKDROP = 4,
-    SET_PANEL_OPACITY = 5,
-    SET_ANIMATIONS = 6,
-    SET_ROW_COUNT = 7,
-    SET_ACTION_RESET = 7,
-    SET_ACTION_BACK = 8,
-    SET_ITEM_COUNT = 9
-};
-#define SUB_PANEL_H      19
-#else
-enum {
-    SET_CHARSET = 0,
-    SET_THEME = 1,
-    SET_CELL_SCALE = 2,
-    SET_SHADOW_DEPTH = 3,
-    SET_BACKDROP = 4,
-    SET_PANEL_OPACITY = 5,
-    SET_ALWAYS_ON_TOP = 6,
-    SET_DECORATIONS = 7,
-    SET_ANIMATIONS = 8,
-    SET_ROW_COUNT = 9,
-    SET_ACTION_RESET = 9,
-    SET_ACTION_BACK = 10,
-    SET_ITEM_COUNT = 11
-};
-#define SUB_PANEL_H      21
-#endif
+typedef enum {
+    /* Simulation rows */
+    ID_SIM_PRESET = 0,
+    ID_SIM_VIZ,
+    ID_SIM_PALETTE,
+    ID_SIM_QUALITY,
+    ID_SIM_SPIGOT,
+    ID_SIM_GRAVITY,
+    ID_SIM_VISCOSITY,
+    ID_SIM_LOGO_OBS,
+    ID_SIM_HUD,
+    ID_SIM_PAUSE,
+    /* Settings rows */
+    ID_SET_CHARSET,
+    ID_SET_THEME,
+    ID_SET_CELL_SCALE,
+    ID_SET_SHADOW_DEPTH,
+    ID_SET_BACKDROP,
+    ID_SET_PANEL_OPACITY,
+    ID_SET_ALWAYS_ON_TOP,
+    ID_SET_DECORATIONS,
+    ID_SET_ANIMATIONS
+} RowId;
 
-#define MAIN_PANEL_W     58
-#define MAIN_PANEL_H     22
-#define SUB_PANEL_W      68
-#define SIM_PANEL_H      22
-#define SLIDER_BAR_W     14
+typedef enum {
+    ACT_SIM_CLEAR_WALLS = 0,
+    ACT_SIM_RESET,
+    ACT_SET_RESET,
+    ACT_BACK
+} ActionId;
 
 typedef struct {
-    int x;
-    int y;
-    int w;
-    int h;
-} PanelRect;
+    RowId id;
+    const char *label;
+    RowKind kind;
+    int min_val;
+    int max_val;
+    int step;
+    const char *slider_fmt;
+    const char *on_text;
+    const char *off_text;
+    bool desktop_only;
+} SubmenuRowSpec;
 
-static bool cell_in_rect(int c, int r, int x, int y, int w, int h)
+typedef struct {
+    ActionId id;
+    const char *label_ascii;
+    const char *label_unicode;
+} ActionSpec;
+
+typedef struct {
+    const char *marquee;
+    const char *footer;
+    const char *heading;
+    const char *badge;
+    const SubmenuRowSpec *rows;
+    int row_count;
+    const ActionSpec *actions;
+    int action_count;
+    unsigned int decode_seed_base;
+} SubmenuLayout;
+
+#define MAIN_PANEL_W   58
+#define MAIN_PANEL_H   22
+#define SUB_PANEL_W    68
+#define SLIDER_BAR_W   14
+#define CYCLE_ARROW_W  3
+#define CYCLE_TEXT_W   19
+#define CYCLE_TOTAL_W  (CYCLE_ARROW_W + CYCLE_TEXT_W + CYCLE_ARROW_W)
+#define MAX_SUB_ROWS   12
+
+static const SubmenuRowSpec k_sim_rows[] = {
+    { ID_SIM_PRESET,    "PRESET SCENE",  ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
+    { ID_SIM_VIZ,       "VISUALIZER",    ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
+    { ID_SIM_PALETTE,   "WATER PALETTE", ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
+    { ID_SIM_QUALITY,   "GRID QUALITY",  ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
+    { ID_SIM_SPIGOT,    "SPIGOT FLOW",   ROW_SLIDER, 0, 100, 5, "%3d%%",NULL,        NULL,        false },
+    { ID_SIM_GRAVITY,   "GRAVITY",       ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
+    { ID_SIM_VISCOSITY, "VISCOSITY",     ROW_SLIDER, 0, 100, 4, "%3d%%",NULL,        NULL,        false },
+    { ID_SIM_LOGO_OBS,  "LOGO OBSTACLE", ROW_TOGGLE, 0, 1,   1, NULL,   "[1]  ON ",  "[0]  OFF",  false },
+    { ID_SIM_HUD,       "HUD TOOLBAR",   ROW_TOGGLE, 0, 1,   1, NULL,   "[1]  ON ",  "[0]  OFF",  false },
+    { ID_SIM_PAUSE,     "SIM STATE",     ROW_TOGGLE, 0, 1,   1, NULL,   "[1] RUN  ", "[0] PAUSE", false }
+};
+
+static const ActionSpec k_sim_actions[] = {
+    { ACT_SIM_CLEAR_WALLS, "[ CLEAR WALLS ]", "[ CLEAR WALLS ]" },
+    { ACT_SIM_RESET,       "[ RESET SCENE ]", "[ RESET SCENE ]" },
+    { ACT_BACK,            "[ < BACK ]",      "[ ◄ BACK ]"      }
+};
+
+static const SubmenuRowSpec k_settings_rows[] = {
+    { ID_SET_CHARSET,       "CHARSET MODE",  ROW_CYCLE,  0,  0,   1, NULL,    NULL,       NULL,      false },
+    { ID_SET_THEME,         "COLOR THEME",   ROW_CYCLE,  0,  0,   1, NULL,    NULL,       NULL,      false },
+    { ID_SET_CELL_SCALE,    "CELL SCALE",    ROW_SLIDER, 12, 30,  1, "%2dpx", NULL,       NULL,      false },
+    { ID_SET_SHADOW_DEPTH,  "SHADOW DEPTH",  ROW_CYCLE,  0,  0,   1, NULL,    NULL,       NULL,      false },
+    { ID_SET_BACKDROP,      "BACKDROP MODE", ROW_CYCLE,  0,  0,   1, NULL,    NULL,       NULL,      false },
+    { ID_SET_PANEL_OPACITY, "PANEL OPACITY", ROW_SLIDER, 30, 100, 5, "%3d%%", NULL,       NULL,      false },
+    { ID_SET_ALWAYS_ON_TOP, "ALWAYS ON TOP", ROW_TOGGLE, 0,  1,   1, NULL,    "[1]  ON ", "[0]  OFF", true  },
+    { ID_SET_DECORATIONS,   "WINDOW FRAME",  ROW_TOGGLE, 0,  1,   1, NULL,    "[1]  ON ", "[0]  OFF", true  },
+    { ID_SET_ANIMATIONS,    "ANIMATIONS",    ROW_TOGGLE, 0,  1,   1, NULL,    "[1]  ON ", "[0]  OFF", false }
+};
+
+static const ActionSpec k_settings_actions[] = {
+    { ACT_SET_RESET, "[ RESET DEFAULTS ]", "[ RESET DEFAULTS ]" },
+    { ACT_BACK,      "[ < BACK TO MENU ]", "[ ◄ BACK TO MENU ]" }
+};
+
+static int collect_visible_rows(const SubmenuRowSpec *src, int src_count,
+                                const SubmenuRowSpec **out_rows, int max_out)
 {
-    return c >= x && c < x + w && r >= y && r < y + h;
+    const bool is_web = platform_is_web();
+    int n = 0;
+    for (int i = 0; i < src_count && n < max_out; i++) {
+        if (is_web && src[i].desktop_only) continue;
+        out_rows[n++] = &src[i];
+    }
+    return n;
 }
 
-static PanelRect compute_panel_rect(const AsciiGrid *grid, MenuScreen screen)
+static SubmenuLayout get_submenu_layout(MenuScreen screen)
 {
-    PanelRect pr;
-    const int target_w = (screen == MENU_MAIN) ? MAIN_PANEL_W : SUB_PANEL_W;
-    const int target_h = (screen == MENU_MAIN) ? MAIN_PANEL_H
-                       : ((screen == MENU_SIMULATION) ? SIM_PANEL_H : SUB_PANEL_H);
+    SubmenuLayout layout;
+    if (screen == MENU_SIMULATION) {
+        layout.marquee = "  ASCIIUI // FLUID ENGINE   MAC-APIC + MGPCG + CUT-CELLS ";
+        layout.footer = "[UP/DN] MOVE  [L/R] ADJUST  [1-4] PRESET  [ESC] BACK";
+        layout.heading = "FLUID SIMULATION PARAMETERS";
+        layout.badge = "MAC-APIC";
+        layout.rows = k_sim_rows;
+        layout.row_count = (int)(sizeof(k_sim_rows) / sizeof(k_sim_rows[0]));
+        layout.actions = k_sim_actions;
+        layout.action_count = (int)(sizeof(k_sim_actions) / sizeof(k_sim_actions[0]));
+        layout.decode_seed_base = 9u;
+    } else {
+        layout.marquee = "  ASCIIUI // SETTINGS   LIVE CONFIG   ASCIIUI // PARAMETERS ";
+        layout.footer = "[UP/DN] MOVE  [L/R] ADJUST  [ESC] BACK  [TAB] CLOSE";
+        layout.heading = "SYSTEM CONFIGURATION";
+        layout.badge = platform_storage_label();
+        layout.rows = k_settings_rows;
+        layout.row_count = (int)(sizeof(k_settings_rows) / sizeof(k_settings_rows[0]));
+        layout.actions = k_settings_actions;
+        layout.action_count = (int)(sizeof(k_settings_actions) / sizeof(k_settings_actions[0]));
+        layout.decode_seed_base = 5u;
+    }
+    return layout;
+}
 
+static CellRect compute_panel_rect(const AsciiGrid *grid, MenuScreen screen)
+{
+    int target_w = MAIN_PANEL_W;
+    int target_h = MAIN_PANEL_H;
+
+    if (screen == MENU_SIMULATION || screen == MENU_SETTINGS) {
+        const SubmenuLayout layout = get_submenu_layout(screen);
+        const SubmenuRowSpec *vis[MAX_SUB_ROWS];
+        const int vis_count = collect_visible_rows(layout.rows, layout.row_count, vis, MAX_SUB_ROWS);
+        target_w = SUB_PANEL_W;
+        target_h = vis_count + 12; /* header(5) + rows + stipple(1) + actions(3) + footer(2) + border(1) */
+    }
+
+    CellRect pr;
     pr.w = (grid->cols - 4 < target_w) ? (grid->cols - 4) : target_w;
     pr.h = (grid->rows - 2 < target_h) ? (grid->rows - 2) : target_h;
     if (pr.w < 24) pr.w = (grid->cols > 4) ? grid->cols - 2 : grid->cols;
@@ -96,20 +187,6 @@ static PanelRect compute_panel_rect(const AsciiGrid *grid, MenuScreen screen)
     pr.x = (grid->cols - pr.w) / 2;
     pr.y = (grid->rows - pr.h) / 2;
     return pr;
-}
-
-static int wrap_int(int val, int delta, int count)
-{
-    int next = (val + delta) % count;
-    if (next < 0) next += count;
-    return next;
-}
-
-static int clamp_int(int val, int lo, int hi)
-{
-    if (val < lo) return lo;
-    if (val > hi) return hi;
-    return val;
 }
 
 static bool key_nav_pressed(int key)
@@ -127,104 +204,140 @@ static void open_screen(MenuState *state, MenuScreen target, bool animated)
     state->dragging_slider = -1;
 }
 
-static int sub_slider_x(PanelRect pr)
+static int sub_slider_x(CellRect pr)
 {
     return pr.x + pr.w - 3 - 5 - SLIDER_BAR_W;
 }
 
-static void apply_sim_delta(MenuState *state, AppSettings *settings, int item, int delta)
+static void cycle_widget_rects(CellRect pr, int ry, CellRect *out_left,
+                               CellRect *out_text, CellRect *out_right)
 {
-    if (delta == 0) return;
+    const int vx = pr.x + pr.w - 3 - CYCLE_TOTAL_W;
+    if (out_left)  *out_left  = (CellRect){ vx, ry, CYCLE_ARROW_W, 1 };
+    if (out_text)  *out_text  = (CellRect){ vx + CYCLE_ARROW_W, ry, CYCLE_TEXT_W, 1 };
+    if (out_right) *out_right = (CellRect){ vx + CYCLE_ARROW_W + CYCLE_TEXT_W, ry, CYCLE_ARROW_W, 1 };
+}
 
-    switch (item) {
-        case SIM_ITEM_PRESET:
-            settings->sim_preset = (SimPreset)wrap_int((int)settings->sim_preset, delta, SIM_PRESET_COUNT);
-            state->request_sim_preset_reload = true;
-            state->settings_dirty = true;
-            break;
-        case SIM_ITEM_VIZ:
-            settings->sim_viz = (SimVizMode)wrap_int((int)settings->sim_viz, delta, SIM_VIZ_COUNT);
-            state->settings_dirty = true;
-            break;
-        case SIM_ITEM_PALETTE:
-            settings->sim_palette = (SimWaterPalette)wrap_int((int)settings->sim_palette, delta, SIM_PALETTE_COUNT);
-            state->settings_dirty = true;
-            break;
-        case SIM_ITEM_QUALITY:
-            settings->sim_quality = (SimQuality)wrap_int((int)settings->sim_quality, delta, SIM_QUALITY_COUNT);
-            state->request_sim_reconfigure = true;
-            state->settings_dirty = true;
-            break;
-        case SIM_ITEM_SPIGOT:
-            settings->sim_spigot_flow = clamp_int(settings->sim_spigot_flow + delta * 5, 0, 100);
-            state->settings_dirty = true;
-            break;
-        case SIM_ITEM_GRAVITY:
-            settings->sim_gravity = (SimGravityMode)wrap_int((int)settings->sim_gravity, delta, SIM_GRAV_COUNT);
-            state->settings_dirty = true;
-            break;
-        case SIM_ITEM_VISCOSITY:
-            settings->sim_viscosity = clamp_int(settings->sim_viscosity + delta * 4, 0, 100);
-            state->settings_dirty = true;
-            break;
-        case SIM_ITEM_LOGO_OBS:
-            settings->sim_logo_obstacle = !settings->sim_logo_obstacle;
-            state->settings_dirty = true;
-            break;
-        case SIM_ITEM_HUD:
-            settings->sim_hud_toolbar = !settings->sim_hud_toolbar;
-            state->settings_dirty = true;
-            break;
-        case SIM_ITEM_PAUSE:
-            settings->sim_paused = !settings->sim_paused;
-            break;
-        default:
-            break;
+static int get_row_int_value(const AppSettings *s, RowId id)
+{
+    switch (id) {
+        case ID_SIM_SPIGOT:        return s->sim_spigot_flow;
+        case ID_SIM_VISCOSITY:     return s->sim_viscosity;
+        case ID_SIM_LOGO_OBS:      return s->sim_logo_obstacle ? 1 : 0;
+        case ID_SIM_HUD:           return s->sim_hud_toolbar ? 1 : 0;
+        case ID_SIM_PAUSE:         return s->sim_paused ? 0 : 1; /* 1 = RUN, 0 = PAUSE */
+        case ID_SET_CELL_SCALE:    return s->cell_scale;
+        case ID_SET_PANEL_OPACITY: return s->panel_opacity;
+        case ID_SET_ALWAYS_ON_TOP: return s->always_on_top ? 1 : 0;
+        case ID_SET_DECORATIONS:   return s->decorated ? 1 : 0;
+        case ID_SET_ANIMATIONS:    return s->animations ? 1 : 0;
+        default:                   return 0;
     }
 }
 
-static void apply_setting_delta(MenuState *state, AppSettings *settings, int item, int delta)
+static const char *get_row_cycle_label(const AppSettings *s, const ThemePalette *palette, RowId id)
 {
-    if (delta == 0) return;
+    switch (id) {
+        case ID_SIM_PRESET:       return sim_preset_name(s->sim_preset);
+        case ID_SIM_VIZ:          return sim_viz_name(s->sim_viz);
+        case ID_SIM_PALETTE:      return sim_palette_name(s->sim_palette);
+        case ID_SIM_QUALITY:      return sim_quality_name(s->sim_quality);
+        case ID_SIM_GRAVITY:      return sim_gravity_name(s->sim_gravity);
+        case ID_SET_CHARSET:      return charset_mode_name(s->charset);
+        case ID_SET_THEME:        return palette->name;
+        case ID_SET_SHADOW_DEPTH: return shadow_depth_name(s->shadow_depth);
+        case ID_SET_BACKDROP:     return backdrop_mode_name(s->backdrop_mode);
+        default:                  return "";
+    }
+}
 
-    switch (item) {
-        case SET_CHARSET:
-            settings->charset = (CharsetMode)wrap_int((int)settings->charset, delta, CHARSET_COUNT);
+static void set_slider_value(MenuState *state, AppSettings *s, const SubmenuRowSpec *row, int next)
+{
+    next = util_clamp_int(next, row->min_val, row->max_val);
+    int *target = NULL;
+    switch (row->id) {
+        case ID_SIM_SPIGOT:        target = &s->sim_spigot_flow; break;
+        case ID_SIM_VISCOSITY:     target = &s->sim_viscosity; break;
+        case ID_SET_CELL_SCALE:    target = &s->cell_scale; break;
+        case ID_SET_PANEL_OPACITY: target = &s->panel_opacity; break;
+        default: return;
+    }
+    if (*target != next) {
+        *target = next;
+        state->settings_dirty = true;
+    }
+}
+
+static void apply_row_delta(MenuState *state, AppSettings *s, const SubmenuRowSpec *row, int delta)
+{
+    if (!row || delta == 0) return;
+
+    if (row->kind == ROW_SLIDER) {
+        set_slider_value(state, s, row, get_row_int_value(s, row->id) + delta * row->step);
+        return;
+    }
+
+    switch (row->id) {
+        case ID_SIM_PRESET:
+            s->sim_preset = (SimPreset)util_wrap_int((int)s->sim_preset, delta, SIM_PRESET_COUNT);
+            state->request_sim_preset_reload = true;
             state->settings_dirty = true;
             break;
-        case SET_THEME:
-            settings->theme = (ThemeId)wrap_int((int)settings->theme, delta, THEME_COUNT);
+        case ID_SIM_VIZ:
+            s->sim_viz = (SimVizMode)util_wrap_int((int)s->sim_viz, delta, SIM_VIZ_COUNT);
             state->settings_dirty = true;
             break;
-        case SET_CELL_SCALE:
-            settings->cell_scale = clamp_int(settings->cell_scale + delta, 12, 30);
+        case ID_SIM_PALETTE:
+            s->sim_palette = (SimWaterPalette)util_wrap_int((int)s->sim_palette, delta, SIM_PALETTE_COUNT);
             state->settings_dirty = true;
             break;
-        case SET_SHADOW_DEPTH:
-            settings->shadow_depth = (ShadowDepth)wrap_int((int)settings->shadow_depth, delta, SHADOW_COUNT);
+        case ID_SIM_QUALITY:
+            s->sim_quality = (SimQuality)util_wrap_int((int)s->sim_quality, delta, SIM_QUALITY_COUNT);
+            state->request_sim_reconfigure = true;
             state->settings_dirty = true;
             break;
-        case SET_BACKDROP:
-            settings->backdrop_mode = (BackdropMode)wrap_int((int)settings->backdrop_mode, delta, BACKDROP_COUNT);
+        case ID_SIM_GRAVITY:
+            s->sim_gravity = (SimGravityMode)util_wrap_int((int)s->sim_gravity, delta, SIM_GRAV_COUNT);
             state->settings_dirty = true;
             break;
-        case SET_PANEL_OPACITY:
-            settings->panel_opacity = clamp_int(settings->panel_opacity + delta * 5, 30, 100);
+        case ID_SIM_LOGO_OBS:
+            s->sim_logo_obstacle = !s->sim_logo_obstacle;
             state->settings_dirty = true;
             break;
-#ifndef PLATFORM_WEB
-        case SET_ALWAYS_ON_TOP:
-            settings->always_on_top = !settings->always_on_top;
+        case ID_SIM_HUD:
+            s->sim_hud_toolbar = !s->sim_hud_toolbar;
             state->settings_dirty = true;
             break;
-        case SET_DECORATIONS:
-            settings->decorated = !settings->decorated;
+        case ID_SIM_PAUSE:
+            s->sim_paused = !s->sim_paused;
+            break;
+        case ID_SET_CHARSET:
+            s->charset = (CharsetMode)util_wrap_int((int)s->charset, delta, CHARSET_COUNT);
             state->settings_dirty = true;
             break;
-#endif
-        case SET_ANIMATIONS:
-            settings->animations = !settings->animations;
-            if (!settings->animations) {
+        case ID_SET_THEME:
+            s->theme = (ThemeId)util_wrap_int((int)s->theme, delta, THEME_COUNT);
+            state->settings_dirty = true;
+            break;
+        case ID_SET_SHADOW_DEPTH:
+            s->shadow_depth = (ShadowDepth)util_wrap_int((int)s->shadow_depth, delta, SHADOW_COUNT);
+            state->settings_dirty = true;
+            break;
+        case ID_SET_BACKDROP:
+            s->backdrop_mode = (BackdropMode)util_wrap_int((int)s->backdrop_mode, delta, BACKDROP_COUNT);
+            state->settings_dirty = true;
+            break;
+        case ID_SET_ALWAYS_ON_TOP:
+            s->always_on_top = !s->always_on_top;
+            state->settings_dirty = true;
+            break;
+        case ID_SET_DECORATIONS:
+            s->decorated = !s->decorated;
+            state->settings_dirty = true;
+            break;
+        case ID_SET_ANIMATIONS:
+            s->animations = !s->animations;
+            if (!s->animations) {
                 state->open_progress = (state->screen != MENU_CLOSED) ? 1.0f : 0.0f;
                 state->view_decode = 1.0f;
             }
@@ -235,11 +348,19 @@ static void apply_setting_delta(MenuState *state, AppSettings *settings, int ite
     }
 }
 
-static void begin_slider_drag(MenuState *state, const AsciiGrid *grid, PanelRect pr, int item)
+static void apply_row_slider_t(MenuState *state, AppSettings *s, const SubmenuRowSpec *row, float t)
+{
+    if (!row || row->kind != ROW_SLIDER) return;
+    const int steps = (row->max_val - row->min_val) / row->step;
+    const int next = row->min_val + (int)roundf(util_clamp01(t) * (float)steps) * row->step;
+    set_slider_value(state, s, row, next);
+}
+
+static void begin_slider_drag(MenuState *state, const AsciiGrid *grid, CellRect pr, int row_index)
 {
     const int sx = sub_slider_x(pr) + 1;
     const int inner = SLIDER_BAR_W - 2;
-    state->dragging_slider = item;
+    state->dragging_slider = row_index;
     state->drag_slider_x0 = grid->origin_x + ((float)sx + 0.5f) * grid->cell_w;
     state->drag_slider_x1 = grid->origin_x + ((float)(sx + inner - 1) + 0.5f) * grid->cell_w;
 }
@@ -248,44 +369,33 @@ static float slider_drag_t(const MenuState *state, float mouse_x)
 {
     const float span = state->drag_slider_x1 - state->drag_slider_x0;
     if (span <= 1.0f) return 0.0f;
-    float t = (mouse_x - state->drag_slider_x0) / span;
-    if (t < 0.0f) t = 0.0f;
-    if (t > 1.0f) t = 1.0f;
-    return t;
+    return util_clamp01((mouse_x - state->drag_slider_x0) / span);
 }
 
-static void apply_sim_slider_t(MenuState *state, AppSettings *settings, int item, float t)
+static void execute_action(MenuState *state, AppSettings *settings, ActionId action)
 {
-    if (item == SIM_ITEM_SPIGOT) {
-        const int next = clamp_int((int)roundf(t * 20.0f) * 5, 0, 100);
-        if (next != settings->sim_spigot_flow) {
-            settings->sim_spigot_flow = next;
+    switch (action) {
+        case ACT_SIM_CLEAR_WALLS:
+            state->request_sim_clear_walls = true;
+            break;
+        case ACT_SIM_RESET:
+            state->request_sim_preset_reload = true;
+            break;
+        case ACT_SET_RESET: {
+            const SimQuality prev_q = settings->sim_quality;
+            settings_set_defaults(settings);
             state->settings_dirty = true;
+            if (settings->sim_quality != prev_q) {
+                state->request_sim_reconfigure = true;
+            } else {
+                state->request_sim_preset_reload = true;
+            }
+            if (settings->animations) state->view_decode = 0.0f;
+            break;
         }
-    } else if (item == SIM_ITEM_VISCOSITY) {
-        const int next = clamp_int((int)roundf(t * 25.0f) * 4, 0, 100);
-        if (next != settings->sim_viscosity) {
-            settings->sim_viscosity = next;
-            state->settings_dirty = true;
-        }
-    }
-}
-
-static void apply_settings_slider_t(MenuState *state, AppSettings *settings, int item, float t)
-{
-    if (item == SET_CELL_SCALE) {
-        const int next = clamp_int(12 + (int)roundf(t * (float)(30 - 12)), 12, 30);
-        if (next != settings->cell_scale) {
-            settings->cell_scale = next;
-            state->settings_dirty = true;
-        }
-    } else if (item == SET_PANEL_OPACITY) {
-        const int steps = (100 - 30) / 5;
-        const int next = 30 + (int)roundf(t * (float)steps) * 5;
-        if (next != settings->panel_opacity) {
-            settings->panel_opacity = clamp_int(next, 30, 100);
-            state->settings_dirty = true;
-        }
+        case ACT_BACK:
+            open_screen(state, MENU_MAIN, settings->animations);
+            break;
     }
 }
 
@@ -302,47 +412,131 @@ static void activate_main_item(MenuState *state, const AppSettings *settings, in
             open_screen(state, MENU_SETTINGS, settings->animations);
             break;
         case MAIN_ITEM_EXIT:
-#ifdef PLATFORM_WEB
-            state->request_web_fullscreen = true;
-            open_screen(state, MENU_CLOSED, settings->animations);
-#else
-            state->should_exit = true;
-#endif
+            if (platform_is_web()) {
+                state->request_web_fullscreen = true;
+                open_screen(state, MENU_CLOSED, settings->animations);
+            } else {
+                state->should_exit = true;
+            }
             break;
         default:
             break;
     }
 }
 
-static void activate_sim_item(MenuState *state, AppSettings *settings, int item)
+static CellRect action_button_rect(CellRect pr, int row_count, int action_count, int idx)
 {
-    if (item == SIM_ACTION_CLEAR_WALLS) {
-        state->request_sim_clear_walls = true;
-    } else if (item == SIM_ACTION_RESET) {
-        state->request_sim_preset_reload = true;
-    } else if (item == SIM_ACTION_BACK) {
-        open_screen(state, MENU_MAIN, settings->animations);
-    } else {
-        apply_sim_delta(state, settings, item, 1);
-    }
+    const int btn_y = pr.y + 6 + row_count;
+    const int inner_w = pr.w - 8;
+    const int gap = (action_count == 2) ? 2 : 1;
+    const int base_w = (inner_w - gap * (action_count - 1)) / action_count;
+    const int x = pr.x + 4 + idx * (base_w + gap);
+    const int w = (idx == action_count - 1)
+        ? (inner_w - (base_w + gap) * (action_count - 1))
+        : base_w;
+    return (CellRect){ x, btn_y, w, 3 };
 }
 
-static void activate_settings_item(MenuState *state, AppSettings *settings, int item)
+static void update_submenu_input(MenuState *state, AppSettings *settings,
+                                 const AsciiGrid *grid, CellRect pr,
+                                 int *selected, bool mouse_on_grid, int mc, int mr,
+                                 bool left_pressed, bool left_down)
 {
-    if (item == SET_ACTION_RESET) {
-        const SimQuality prev_q = settings->sim_quality;
-        settings_set_defaults(settings);
-        state->settings_dirty = true;
-        if (settings->sim_quality != prev_q) {
-            state->request_sim_reconfigure = true;
+    const SubmenuLayout layout = get_submenu_layout(state->screen);
+    const SubmenuRowSpec *vis[MAX_SUB_ROWS];
+    const int row_count = collect_visible_rows(layout.rows, layout.row_count, vis, MAX_SUB_ROWS);
+    const int total_items = row_count + layout.action_count;
+
+    if (*selected >= total_items) *selected = total_items - 1;
+    if (*selected < 0) *selected = 0;
+
+    if (key_nav_pressed(KEY_DOWN) || key_nav_pressed(KEY_S)) {
+        *selected = util_wrap_int(*selected, 1, total_items);
+    }
+    if (key_nav_pressed(KEY_UP) || key_nav_pressed(KEY_W)) {
+        *selected = util_wrap_int(*selected, -1, total_items);
+    }
+    if (key_nav_pressed(KEY_LEFT) || key_nav_pressed(KEY_A)) {
+        if (*selected >= row_count) {
+            if (*selected > row_count) (*selected)--;
         } else {
-            state->request_sim_preset_reload = true;
+            apply_row_delta(state, settings, vis[*selected], -1);
         }
-        if (settings->animations) state->view_decode = 0.0f;
-    } else if (item == SET_ACTION_BACK) {
-        open_screen(state, MENU_MAIN, settings->animations);
-    } else {
-        apply_setting_delta(state, settings, item, 1);
+    }
+    if (key_nav_pressed(KEY_RIGHT) || key_nav_pressed(KEY_D)) {
+        if (*selected >= row_count) {
+            if (*selected < total_items - 1) (*selected)++;
+        } else {
+            apply_row_delta(state, settings, vis[*selected], 1);
+        }
+    }
+    if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) {
+        if (*selected >= row_count) {
+            execute_action(state, settings, layout.actions[*selected - row_count].id);
+        } else {
+            apply_row_delta(state, settings, vis[*selected], 1);
+        }
+        return;
+    }
+
+    if (state->dragging_slider >= 0 && state->dragging_slider < row_count && left_down) {
+        apply_row_slider_t(state, settings, vis[state->dragging_slider],
+                           slider_drag_t(state, GetMousePosition().x));
+        return;
+    }
+
+    if (!mouse_on_grid) return;
+
+    const int row_x = pr.x + 4;
+    const int row_w = pr.w - 6;
+    const int sx = sub_slider_x(pr);
+
+    for (int i = 0; i < row_count; i++) {
+        const int ry = pr.y + 5 + i;
+        const CellRect rrect = { row_x, ry, row_w, 1 };
+        if (util_cell_in_rect(mc, mr, rrect)) {
+            *selected = i;
+            const SubmenuRowSpec *row = vis[i];
+
+            if (row->kind == ROW_CYCLE) {
+                CellRect left_btn, right_btn;
+                cycle_widget_rects(pr, ry, &left_btn, NULL, &right_btn);
+                if (util_cell_in_rect(mc, mr, left_btn)) {
+                    state->hover_arrow_row = i;
+                    state->hover_arrow_dir = -1;
+                    if (left_pressed) {
+                        apply_row_delta(state, settings, row, -1);
+                        return;
+                    }
+                } else if (util_cell_in_rect(mc, mr, right_btn)) {
+                    state->hover_arrow_row = i;
+                    state->hover_arrow_dir = 1;
+                    if (left_pressed) {
+                        apply_row_delta(state, settings, row, 1);
+                        return;
+                    }
+                }
+            } else if (left_pressed) {
+                if (row->kind == ROW_SLIDER && mc >= sx && mc < sx + SLIDER_BAR_W) {
+                    begin_slider_drag(state, grid, pr, i);
+                    apply_row_slider_t(state, settings, row, slider_drag_t(state, GetMousePosition().x));
+                } else {
+                    apply_row_delta(state, settings, row, 1);
+                }
+                return;
+            }
+        }
+    }
+
+    for (int a = 0; a < layout.action_count; a++) {
+        const CellRect brect = action_button_rect(pr, row_count, layout.action_count, a);
+        if (util_cell_in_rect(mc, mr, brect)) {
+            *selected = row_count + a;
+            if (left_pressed) {
+                execute_action(state, settings, layout.actions[a].id);
+                return;
+            }
+        }
     }
 }
 
@@ -353,6 +547,8 @@ void menu_ui_init(MenuState *state)
     state->screen = MENU_CLOSED;
     state->last_open_screen = MENU_MAIN;
     state->dragging_slider = -1;
+    state->hover_arrow_row = -1;
+    state->hover_arrow_dir = 0;
 }
 
 void menu_ui_update(MenuState *state, AppSettings *settings,
@@ -362,11 +558,8 @@ void menu_ui_update(MenuState *state, AppSettings *settings,
 
     /* 1. Toggle shortcuts: Tab & Escape */
     if (IsKeyPressed(KEY_TAB)) {
-        if (state->screen == MENU_CLOSED) {
-            open_screen(state, MENU_MAIN, settings->animations);
-        } else {
-            open_screen(state, MENU_CLOSED, settings->animations);
-        }
+        open_screen(state, (state->screen == MENU_CLOSED) ? MENU_MAIN : MENU_CLOSED,
+                    settings->animations);
     } else if (IsKeyPressed(KEY_ESCAPE)) {
         if (state->screen == MENU_CLOSED) {
             open_screen(state, MENU_MAIN, settings->animations);
@@ -382,16 +575,12 @@ void menu_ui_update(MenuState *state, AppSettings *settings,
         const float target = (state->screen != MENU_CLOSED) ? 1.0f : 0.0f;
         const float speed = 5.5f;
         if (state->open_progress < target) {
-            state->open_progress += dt * speed;
-            if (state->open_progress > target) state->open_progress = target;
+            state->open_progress = fminf(target, state->open_progress + dt * speed);
         } else if (state->open_progress > target) {
-            state->open_progress -= dt * speed;
-            if (state->open_progress < target) state->open_progress = target;
+            state->open_progress = fmaxf(target, state->open_progress - dt * speed);
         }
-
         if (state->screen != MENU_CLOSED && state->view_decode < 1.0f) {
-            state->view_decode += dt * 4.5f;
-            if (state->view_decode > 1.0f) state->view_decode = 1.0f;
+            state->view_decode = fminf(1.0f, state->view_decode + dt * 4.5f);
         }
     } else {
         state->open_progress = (state->screen != MENU_CLOSED) ? 1.0f : 0.0f;
@@ -411,9 +600,7 @@ void menu_ui_update(MenuState *state, AppSettings *settings,
     /* 4. Hero screen prompt hover/click when closed */
     if (state->screen == MENU_CLOSED) {
         state->hero_prompt_hovered = mouse_on_grid &&
-            cell_in_rect(mc, mr,
-                         state->last_hero_prompt.x, state->last_hero_prompt.y,
-                         state->last_hero_prompt.w, state->last_hero_prompt.h);
+            util_cell_in_rect(mc, mr, state->last_hero_prompt);
         if (state->hero_prompt_hovered && left_pressed) {
             open_screen(state, MENU_MAIN, settings->animations);
         }
@@ -421,33 +608,34 @@ void menu_ui_update(MenuState *state, AppSettings *settings,
     }
 
     state->hero_prompt_hovered = false;
-    const PanelRect pr = compute_panel_rect(grid, state->screen);
+    state->hover_arrow_row = -1;
+    state->hover_arrow_dir = 0;
+    const CellRect pr = compute_panel_rect(grid, state->screen);
 
     /* 5. Click outside floating panel closes overlay */
-    if (left_pressed && mouse_on_grid && !cell_in_rect(mc, mr, pr.x, pr.y, pr.w, pr.h)) {
+    if (left_pressed && mouse_on_grid && !util_cell_in_rect(mc, mr, pr)) {
         open_screen(state, MENU_CLOSED, settings->animations);
         return;
     }
 
-    /* 6. Main Overlay Input */
+    /* 6. Active screen input */
     if (state->screen == MENU_MAIN) {
         if (key_nav_pressed(KEY_DOWN) || key_nav_pressed(KEY_S)) {
-            state->main_selected = wrap_int(state->main_selected, 1, MAIN_ITEM_COUNT);
+            state->main_selected = util_wrap_int(state->main_selected, 1, MAIN_ITEM_COUNT);
         }
         if (key_nav_pressed(KEY_UP) || key_nav_pressed(KEY_W)) {
-            state->main_selected = wrap_int(state->main_selected, -1, MAIN_ITEM_COUNT);
+            state->main_selected = util_wrap_int(state->main_selected, -1, MAIN_ITEM_COUNT);
         }
         if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) {
             activate_main_item(state, settings, state->main_selected);
             return;
         }
-
         if (mouse_on_grid) {
             const int card_x = pr.x + 5;
             const int card_w = pr.w - 8;
             for (int i = 0; i < MAIN_ITEM_COUNT; i++) {
-                const int card_y = pr.y + 6 + i * 3;
-                if (cell_in_rect(mc, mr, card_x, card_y, card_w, 2)) {
+                const CellRect crect = { card_x, pr.y + 6 + i * 3, card_w, 2 };
+                if (util_cell_in_rect(mc, mr, crect)) {
                     state->main_selected = i;
                     if (left_pressed) {
                         activate_main_item(state, settings, i);
@@ -456,175 +644,16 @@ void menu_ui_update(MenuState *state, AppSettings *settings,
                 }
             }
         }
-        return;
-    }
-
-    /* 7. Simulation Overlay Input */
-    if (state->screen == MENU_SIMULATION) {
-        if (key_nav_pressed(KEY_DOWN) || key_nav_pressed(KEY_S)) {
-            state->sim_selected = wrap_int(state->sim_selected, 1, SIM_ITEM_COUNT);
-        }
-        if (key_nav_pressed(KEY_UP) || key_nav_pressed(KEY_W)) {
-            state->sim_selected = wrap_int(state->sim_selected, -1, SIM_ITEM_COUNT);
-        }
-        if (key_nav_pressed(KEY_LEFT) || key_nav_pressed(KEY_A)) {
-            if (state->sim_selected == SIM_ACTION_RESET) state->sim_selected = SIM_ACTION_CLEAR_WALLS;
-            else if (state->sim_selected == SIM_ACTION_BACK) state->sim_selected = SIM_ACTION_RESET;
-            else apply_sim_delta(state, settings, state->sim_selected, -1);
-        }
-        if (key_nav_pressed(KEY_RIGHT) || key_nav_pressed(KEY_D)) {
-            if (state->sim_selected == SIM_ACTION_CLEAR_WALLS) state->sim_selected = SIM_ACTION_RESET;
-            else if (state->sim_selected == SIM_ACTION_RESET) state->sim_selected = SIM_ACTION_BACK;
-            else apply_sim_delta(state, settings, state->sim_selected, 1);
-        }
-        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) {
-            activate_sim_item(state, settings, state->sim_selected);
-            return;
-        }
-
-        if (state->dragging_slider >= 0 && left_down) {
-            apply_sim_slider_t(state, settings, state->dragging_slider,
-                               slider_drag_t(state, GetMousePosition().x));
-            return;
-        }
-
-        if (mouse_on_grid) {
-            const int row_x = pr.x + 4;
-            const int row_w = pr.w - 6;
-            const int sx = sub_slider_x(pr);
-
-            for (int i = 0; i < 10; i++) {
-                const int ry = pr.y + 5 + i;
-                if (cell_in_rect(mc, mr, row_x, ry, row_w, 1)) {
-                    state->sim_selected = i;
-                    if (left_pressed) {
-                        if ((i == SIM_ITEM_SPIGOT || i == SIM_ITEM_VISCOSITY) &&
-                            mc >= sx && mc < sx + SLIDER_BAR_W) {
-                            begin_slider_drag(state, grid, pr, i);
-                            apply_sim_slider_t(state, settings, i,
-                                               slider_drag_t(state, GetMousePosition().x));
-                        } else if (i == SIM_ITEM_PRESET || i == SIM_ITEM_VIZ ||
-                                   i == SIM_ITEM_PALETTE || i == SIM_ITEM_QUALITY ||
-                                   i == SIM_ITEM_GRAVITY) {
-                            const int split_x = pr.x + pr.w - 16;
-                            const int delta = (mc >= pr.x + pr.w - 28 && mc < split_x) ? -1 : 1;
-                            apply_sim_delta(state, settings, i, delta);
-                        } else {
-                            apply_sim_delta(state, settings, i, 1);
-                        }
-                        return;
-                    }
-                }
-            }
-
-            /* 3-column action row: Clear Walls | Reset Scene | Back */
-            const int btn_y = pr.y + 16;
-            const int inner_w = pr.w - 8;
-            const int col_w = (inner_w - 2) / 3;
-            const int bx0 = pr.x + 4;
-            const int bx1 = bx0 + col_w + 1;
-            const int bx2 = bx1 + col_w + 1;
-            const int w2 = inner_w - (col_w + 1) * 2;
-
-            if (cell_in_rect(mc, mr, bx0, btn_y, col_w, 3)) {
-                state->sim_selected = SIM_ACTION_CLEAR_WALLS;
-                if (left_pressed) { activate_sim_item(state, settings, SIM_ACTION_CLEAR_WALLS); return; }
-            } else if (cell_in_rect(mc, mr, bx1, btn_y, col_w, 3)) {
-                state->sim_selected = SIM_ACTION_RESET;
-                if (left_pressed) { activate_sim_item(state, settings, SIM_ACTION_RESET); return; }
-            } else if (cell_in_rect(mc, mr, bx2, btn_y, w2, 3)) {
-                state->sim_selected = SIM_ACTION_BACK;
-                if (left_pressed) { activate_sim_item(state, settings, SIM_ACTION_BACK); return; }
-            }
-        }
-        return;
-    }
-
-    /* 8. Settings Overlay Input */
-    if (state->screen == MENU_SETTINGS) {
-        if (key_nav_pressed(KEY_DOWN) || key_nav_pressed(KEY_S)) {
-            state->settings_selected = wrap_int(state->settings_selected, 1, SET_ITEM_COUNT);
-        }
-        if (key_nav_pressed(KEY_UP) || key_nav_pressed(KEY_W)) {
-            state->settings_selected = wrap_int(state->settings_selected, -1, SET_ITEM_COUNT);
-        }
-        if (key_nav_pressed(KEY_LEFT) || key_nav_pressed(KEY_A)) {
-            if (state->settings_selected == SET_ACTION_BACK) {
-                state->settings_selected = SET_ACTION_RESET;
-            } else {
-                apply_setting_delta(state, settings, state->settings_selected, -1);
-            }
-        }
-        if (key_nav_pressed(KEY_RIGHT) || key_nav_pressed(KEY_D)) {
-            if (state->settings_selected == SET_ACTION_RESET) {
-                state->settings_selected = SET_ACTION_BACK;
-            } else {
-                apply_setting_delta(state, settings, state->settings_selected, 1);
-            }
-        }
-        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) {
-            activate_settings_item(state, settings, state->settings_selected);
-            return;
-        }
-
-        if (state->dragging_slider >= 0 && left_down) {
-            apply_settings_slider_t(state, settings, state->dragging_slider,
-                                    slider_drag_t(state, GetMousePosition().x));
-            return;
-        }
-
-        if (mouse_on_grid) {
-            const int row_x = pr.x + 4;
-            const int row_w = pr.w - 6;
-            const int sx = sub_slider_x(pr);
-
-            for (int i = 0; i < SET_ROW_COUNT; i++) {
-                const int ry = pr.y + 5 + i;
-                if (cell_in_rect(mc, mr, row_x, ry, row_w, 1)) {
-                    state->settings_selected = i;
-                    if (left_pressed) {
-                        if ((i == SET_CELL_SCALE || i == SET_PANEL_OPACITY) &&
-                            mc >= sx && mc < sx + SLIDER_BAR_W) {
-                            begin_slider_drag(state, grid, pr, i);
-                            apply_settings_slider_t(state, settings, i,
-                                                    slider_drag_t(state, GetMousePosition().x));
-                        } else if (i == SET_CHARSET || i == SET_THEME ||
-                                   i == SET_SHADOW_DEPTH || i == SET_BACKDROP) {
-                            const int split_x = pr.x + pr.w - 16;
-                            const int delta = (mc >= pr.x + pr.w - 28 && mc < split_x) ? -1 : 1;
-                            apply_setting_delta(state, settings, i, delta);
-                        } else {
-                            apply_setting_delta(state, settings, i, 1);
-                        }
-                        return;
-                    }
-                }
-            }
-
-            const int btn_y = pr.y + 6 + SET_ROW_COUNT;
-            const int inner_w = pr.w - 8;
-            const int half_w = (inner_w - 2) / 2;
-            const int left_bx = pr.x + 4;
-            const int right_bx = left_bx + half_w + 2;
-
-            if (cell_in_rect(mc, mr, left_bx, btn_y, half_w, 3)) {
-                state->settings_selected = SET_ACTION_RESET;
-                if (left_pressed) {
-                    activate_settings_item(state, settings, SET_ACTION_RESET);
-                    return;
-                }
-            } else if (cell_in_rect(mc, mr, right_bx, btn_y, inner_w - half_w - 2, 3)) {
-                state->settings_selected = SET_ACTION_BACK;
-                if (left_pressed) {
-                    activate_settings_item(state, settings, SET_ACTION_BACK);
-                    return;
-                }
-            }
-        }
+    } else if (state->screen == MENU_SIMULATION) {
+        update_submenu_input(state, settings, grid, pr, &state->sim_selected,
+                             mouse_on_grid, mc, mr, left_pressed, left_down);
+    } else if (state->screen == MENU_SETTINGS) {
+        update_submenu_input(state, settings, grid, pr, &state->settings_selected,
+                             mouse_on_grid, mc, mr, left_pressed, left_down);
     }
 }
 
-static void draw_panel_shell(AsciiGrid *grid, PanelRect pr, const char *marquee_phrase,
+static void draw_panel_shell(AsciiGrid *grid, CellRect pr, const char *marquee_phrase,
                              const char *footer_text, const AppSettings *settings,
                              const ThemePalette *palette, const GlyphSet *g,
                              double time_sec, Color panel_bg)
@@ -656,20 +685,19 @@ static void draw_panel_shell(AsciiGrid *grid, PanelRect pr, const char *marquee_
                                footer_text, bar_fg, bar_bg, CELL_FLAG_NONE);
 }
 
-static void draw_action_box(AsciiGrid *grid, int x, int y, int w,
-                            const char *label, bool selected,
+static void draw_action_box(AsciiGrid *grid, CellRect r, const char *label, bool selected,
                             const ThemePalette *palette, const GlyphSet *g, Color panel_bg)
 {
     const Color bg = selected ? palette->accent : panel_bg;
     const Color fg = selected ? palette->accent_text : palette->text_primary;
-    ascii_grid_fill_rect(grid, x, y, w, 3, ' ', fg, bg, CELL_FLAG_NONE);
-    ascii_grid_draw_box(grid, x, y, w, 3, g, false,
+    ascii_grid_fill_rect(grid, r.x, r.y, r.w, r.h, ' ', fg, bg, CELL_FLAG_NONE);
+    ascii_grid_draw_box(grid, r.x, r.y, r.w, r.h, g, false,
                         selected ? palette->accent_text : palette->border, bg, CELL_FLAG_NONE);
     const int lw = GetCodepointCount(label);
-    ascii_grid_put_str_clipped(grid, x + (w - lw) / 2, y + 1, w - 2, label, fg, bg, CELL_FLAG_NONE);
+    ascii_grid_put_str_clipped(grid, r.x + (r.w - lw) / 2, r.y + 1, r.w - 2, label, fg, bg, CELL_FLAG_NONE);
 }
 
-static void draw_main_view(AsciiGrid *grid, PanelRect pr, const MenuState *state,
+static void draw_main_view(AsciiGrid *grid, CellRect pr, const MenuState *state,
                            const AppSettings *settings, const ThemePalette *palette,
                            const GlyphSet *g, double time_sec, Color panel_bg)
 {
@@ -685,7 +713,7 @@ static void draw_main_view(AsciiGrid *grid, PanelRect pr, const MenuState *state
     ascii_grid_put_str_decoded(grid, pr.x + 6, pr.y + 3, pr.w - 16,
                                "ASCIIUI :: COMMAND OVERLAY", state->view_decode, seed + 1u,
                                palette->text_primary, panel_bg, CELL_FLAG_NONE);
-    ascii_grid_put_str(grid, pr.x + pr.w - 8, pr.y + 3, "v0.2.0",
+    ascii_grid_put_str(grid, pr.x + pr.w - 8, pr.y + 3, "v0.3.0",
                        palette->text_muted, panel_bg, CELL_FLAG_NONE);
 
     ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 4, pr.w - 6, g, palette->stipple, panel_bg);
@@ -696,25 +724,18 @@ static void draw_main_view(AsciiGrid *grid, PanelRect pr, const MenuState *state
     const int box_h = 14;
     ascii_grid_draw_box(grid, box_x, box_y, box_w, box_h, g, false, palette->text_muted, panel_bg, CELL_FLAG_NONE);
 
-    static const char *const k_titles[MAIN_ITEM_COUNT] = {
+    const bool is_web = platform_is_web();
+    const char *const titles[MAIN_ITEM_COUNT] = {
         "[0]  RESUME",
         "[1]  SIMULATION",
         "[2]  SETTINGS",
-#ifdef PLATFORM_WEB
-        "[3]  FULLSCREEN"
-#else
-        "[3]  EXIT"
-#endif
+        is_web ? "[3]  FULLSCREEN" : "[3]  EXIT"
     };
-    static const char *const k_descs[MAIN_ITEM_COUNT] = {
+    const char *const descs[MAIN_ITEM_COUNT] = {
         "Return to floating ASCII water canvas",
         "Fluid presets, visualizer, quality & flow",
         "Theme, charset, scale, shadow & window",
-#ifdef PLATFORM_WEB
-        "Toggle browser fullscreen viewport"
-#else
-        "Terminate asciiui process cleanly"
-#endif
+        is_web ? "Toggle browser fullscreen viewport" : "Terminate asciiui process cleanly"
     };
 
     const bool pulse = !settings->animations || ((int)(time_sec * 3.0) % 2 == 0);
@@ -745,10 +766,10 @@ static void draw_main_view(AsciiGrid *grid, PanelRect pr, const MenuState *state
         }
 
         ascii_grid_put_str_decoded(grid, card_x + 6, row_y, card_w - 12,
-                                   k_titles[i], state->view_decode, seed + (unsigned int)(i * 19 + 7),
+                                   titles[i], state->view_decode, seed + (unsigned int)(i * 19 + 7),
                                    fg_title, bg, CELL_FLAG_NONE);
         ascii_grid_put_str_decoded(grid, card_x + 6, row_y + 1, card_w - 8,
-                                   k_descs[i], state->view_decode, seed + (unsigned int)(i * 31 + 13),
+                                   descs[i], state->view_decode, seed + (unsigned int)(i * 31 + 13),
                                    fg_desc, bg, CELL_FLAG_NONE);
 
         if (selected) {
@@ -759,45 +780,36 @@ static void draw_main_view(AsciiGrid *grid, PanelRect pr, const MenuState *state
     }
 }
 
-static void draw_simulation_view(AsciiGrid *grid, PanelRect pr, const MenuState *state,
-                                 const AppSettings *settings, const ThemePalette *palette,
-                                 const GlyphSet *g, double time_sec, Color panel_bg)
+static void draw_submenu_view(AsciiGrid *grid, CellRect pr, MenuScreen screen, int selected_idx,
+                              const MenuState *state, const AppSettings *settings,
+                              const ThemePalette *palette, const GlyphSet *g,
+                              double time_sec, Color panel_bg)
 {
-    const char *marquee = "  ASCIIUI // FLUID ENGINE   MAC-APIC + MGPCG + CUT-CELLS ";
-    const char *footer = "[UP/DN] MOVE  [L/R] ADJUST  [1-4] PRESET  [ESC] BACK";
+    const SubmenuLayout layout = get_submenu_layout(screen);
+    const SubmenuRowSpec *vis[MAX_SUB_ROWS];
+    const int row_count = collect_visible_rows(layout.rows, layout.row_count, vis, MAX_SUB_ROWS);
 
-    draw_panel_shell(grid, pr, marquee, footer, settings, palette, g, time_sec, panel_bg);
+    draw_panel_shell(grid, pr, layout.marquee, layout.footer, settings, palette, g, time_sec, panel_bg);
 
     const unsigned int seed = (unsigned int)(time_sec * 24.0);
     ascii_grid_set(grid, pr.x + 4, pr.y + 3, g->bullet, palette->accent, panel_bg, CELL_FLAG_NONE);
     ascii_grid_put_str_decoded(grid, pr.x + 6, pr.y + 3, pr.w - 22,
-                               "FLUID SIMULATION PARAMETERS", state->view_decode, seed + 5u,
+                               layout.heading, state->view_decode, seed + layout.decode_seed_base,
                                palette->text_primary, panel_bg, CELL_FLAG_NONE);
-    ascii_grid_put_str(grid, pr.x + pr.w - 12, pr.y + 3, "MAC-APIC",
+    const int badge_len = (int)strlen(layout.badge);
+    ascii_grid_put_str(grid, pr.x + pr.w - 2 - badge_len, pr.y + 3, layout.badge,
                        palette->text_muted, panel_bg, CELL_FLAG_NONE);
 
     ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 4, pr.w - 6, g, palette->stipple, panel_bg);
-
-    static const char *const k_labels[10] = {
-        "PRESET SCENE",
-        "VISUALIZER",
-        "WATER PALETTE",
-        "GRID QUALITY",
-        "SPIGOT FLOW",
-        "GRAVITY",
-        "VISCOSITY",
-        "LOGO OBSTACLE",
-        "HUD TOOLBAR",
-        "SIM STATE"
-    };
 
     const int row_x = pr.x + 4;
     const int row_w = pr.w - 6;
     const int sx = sub_slider_x(pr);
 
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < row_count; i++) {
+        const SubmenuRowSpec *row = vis[i];
         const int ry = pr.y + 5 + i;
-        const bool selected = (state->sim_selected == i);
+        const bool selected = (selected_idx == i);
 
         const Color bg = selected ? palette->accent : panel_bg;
         const Color fg = selected ? palette->accent_text : palette->text_primary;
@@ -806,188 +818,66 @@ static void draw_simulation_view(AsciiGrid *grid, PanelRect pr, const MenuState 
 
         ascii_grid_fill_rect(grid, row_x, ry, row_w, 1, ' ', fg, bg, CELL_FLAG_NONE);
 
-        const int br = (i == 9) ? g->last_branch : g->branch;
+        const int br = (i == row_count - 1) ? g->last_branch : g->branch;
         ascii_grid_set(grid, row_x, ry, br, fg_dim, bg, CELL_FLAG_NONE);
         ascii_grid_set(grid, row_x + 1, ry, g->h, fg_dim, bg, CELL_FLAG_NONE);
         ascii_grid_set(grid, row_x + 2, ry, selected ? g->arrow_r : g->h, fg_acc, bg, CELL_FLAG_NONE);
 
-        ascii_grid_put_str_decoded(grid, row_x + 4, ry, 20, k_labels[i],
-                                   state->view_decode, seed + (unsigned int)(i * 19 + 9),
+        ascii_grid_put_str_decoded(grid, row_x + 4, ry, 20, row->label,
+                                   state->view_decode, seed + (unsigned int)(i * 17 + layout.decode_seed_base),
                                    fg, bg, CELL_FLAG_NONE);
 
-        char val_buf[48];
-        if (i == SIM_ITEM_SPIGOT || i == SIM_ITEM_VISCOSITY) {
-            const int pct = (i == SIM_ITEM_SPIGOT) ? settings->sim_spigot_flow : settings->sim_viscosity;
-            snprintf(val_buf, sizeof(val_buf), "%3d%%", pct);
-            ascii_grid_draw_slider(grid, sx, ry, SLIDER_BAR_W, (float)pct / 100.0f, g, fg_dim, fg_acc, bg);
-            ascii_grid_put_str(grid, sx + SLIDER_BAR_W + 1, ry, val_buf, fg, bg, CELL_FLAG_NONE);
-        } else if (i == SIM_ITEM_LOGO_OBS || i == SIM_ITEM_HUD || i == SIM_ITEM_PAUSE) {
-            const int vx = pr.x + pr.w - 13;
-            if (i == SIM_ITEM_PAUSE) {
-                ascii_grid_put_str(grid, vx, ry, settings->sim_paused ? "[0] PAUSE" : "[1] RUN  ",
-                                   settings->sim_paused ? fg_dim : fg_acc, bg, CELL_FLAG_NONE);
-            } else {
-                const bool on = (i == SIM_ITEM_LOGO_OBS) ? settings->sim_logo_obstacle : settings->sim_hud_toolbar;
-                ascii_grid_put_str(grid, vx, ry, on ? "[1]  ON " : "[0]  OFF",
-                                   on ? fg_acc : fg_dim, bg, CELL_FLAG_NONE);
-            }
-        } else {
-            const char *opt = "";
-            if (i == SIM_ITEM_PRESET) opt = sim_preset_name(settings->sim_preset);
-            else if (i == SIM_ITEM_VIZ) opt = sim_viz_name(settings->sim_viz);
-            else if (i == SIM_ITEM_PALETTE) opt = sim_palette_name(settings->sim_palette);
-            else if (i == SIM_ITEM_QUALITY) opt = sim_quality_name(settings->sim_quality);
-            else if (i == SIM_ITEM_GRAVITY) opt = sim_gravity_name(settings->sim_gravity);
-
-            const int opt_len = GetCodepointCount(opt);
-            const int total_w = opt_len + 4;
-            const int vx = pr.x + pr.w - 3 - total_w;
-            ascii_grid_set(grid, vx, ry, g->arrow_l, fg_acc, bg, CELL_FLAG_NONE);
-            ascii_grid_put_str(grid, vx + 2, ry, opt, fg, bg, CELL_FLAG_NONE);
-            ascii_grid_set(grid, vx + 2 + opt_len + 1, ry, g->arrow_r, fg_acc, bg, CELL_FLAG_NONE);
-        }
-    }
-
-    ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 15, pr.w - 6, g, palette->stipple, panel_bg);
-
-    const int btn_y = pr.y + 16;
-    const int inner_w = pr.w - 8;
-    const int col_w = (inner_w - 2) / 3;
-    const int bx0 = pr.x + 4;
-    const int bx1 = bx0 + col_w + 1;
-    const int bx2 = bx1 + col_w + 1;
-    const int w2 = inner_w - (col_w + 1) * 2;
-
-    draw_action_box(grid, bx0, btn_y, col_w, "[ CLEAR WALLS ]",
-                    state->sim_selected == SIM_ACTION_CLEAR_WALLS, palette, g, panel_bg);
-    draw_action_box(grid, bx1, btn_y, col_w, "[ RESET SCENE ]",
-                    state->sim_selected == SIM_ACTION_RESET, palette, g, panel_bg);
-    draw_action_box(grid, bx2, btn_y, w2,
-                    (settings->charset == CHARSET_UNICODE) ? "[ ◄ BACK ]" : "[ < BACK ]",
-                    state->sim_selected == SIM_ACTION_BACK, palette, g, panel_bg);
-}
-
-static void draw_settings_view(AsciiGrid *grid, PanelRect pr, const MenuState *state,
-                               const AppSettings *settings, const ThemePalette *palette,
-                               const GlyphSet *g, double time_sec, Color panel_bg)
-{
-    const char *marquee = "  ASCIIUI // SETTINGS   LIVE CONFIG   ASCIIUI // PARAMETERS ";
-    const char *footer = "[UP/DN] MOVE  [L/R] ADJUST  [ESC] BACK  [TAB] CLOSE";
-
-    draw_panel_shell(grid, pr, marquee, footer, settings, palette, g, time_sec, panel_bg);
-
-    const unsigned int seed = (unsigned int)(time_sec * 24.0);
-    ascii_grid_set(grid, pr.x + 4, pr.y + 3, g->bullet, palette->accent, panel_bg, CELL_FLAG_NONE);
-    ascii_grid_put_str_decoded(grid, pr.x + 6, pr.y + 3, pr.w - 22,
-                               "SYSTEM CONFIGURATION", state->view_decode, seed + 3u,
-                               palette->text_primary, panel_bg, CELL_FLAG_NONE);
-    ascii_grid_put_str(grid, pr.x + pr.w - 13, pr.y + 3,
-#ifdef PLATFORM_WEB
-                       "localStore ",
-#else
-                       "asciiui.cfg",
-#endif
-                       palette->text_muted, panel_bg, CELL_FLAG_NONE);
-
-    ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 4, pr.w - 6, g, palette->stipple, panel_bg);
-
-    static const char *const k_labels[SET_ROW_COUNT] = {
-        "CHARSET MODE",
-        "COLOR THEME",
-        "CELL SCALE",
-        "SHADOW DEPTH",
-        "BACKDROP MODE",
-        "PANEL OPACITY",
-#ifndef PLATFORM_WEB
-        "ALWAYS ON TOP",
-        "WINDOW FRAME",
-#endif
-        "ANIMATIONS"
-    };
-
-    const int row_x = pr.x + 4;
-    const int row_w = pr.w - 6;
-    const int sx = sub_slider_x(pr);
-
-    for (int i = 0; i < SET_ROW_COUNT; i++) {
-        const int ry = pr.y + 5 + i;
-        const bool selected = (state->settings_selected == i);
-
-        const Color bg = selected ? palette->accent : panel_bg;
-        const Color fg = selected ? palette->accent_text : palette->text_primary;
-        const Color fg_dim = selected ? palette->accent_text : palette->text_muted;
-        const Color fg_acc = selected ? palette->accent_text : palette->accent;
-
-        ascii_grid_fill_rect(grid, row_x, ry, row_w, 1, ' ', fg, bg, CELL_FLAG_NONE);
-
-        const int br = (i == SET_ROW_COUNT - 1) ? g->last_branch : g->branch;
-        ascii_grid_set(grid, row_x, ry, br, fg_dim, bg, CELL_FLAG_NONE);
-        ascii_grid_set(grid, row_x + 1, ry, g->h, fg_dim, bg, CELL_FLAG_NONE);
-        ascii_grid_set(grid, row_x + 2, ry, selected ? g->arrow_r : g->h, fg_acc, bg, CELL_FLAG_NONE);
-
-        ascii_grid_put_str_decoded(grid, row_x + 4, ry, 20, k_labels[i],
-                                   state->view_decode, seed + (unsigned int)(i * 17 + 5),
-                                   fg, bg, CELL_FLAG_NONE);
-
-        char val_buf[48];
-        if (i == SET_CELL_SCALE || i == SET_PANEL_OPACITY) {
-            float t = 0.0f;
-            if (i == SET_CELL_SCALE) {
-                t = (float)(settings->cell_scale - 12) / (float)(30 - 12);
-                snprintf(val_buf, sizeof(val_buf), "%2dpx", settings->cell_scale);
-            } else {
-                t = (float)(settings->panel_opacity - 30) / (float)(100 - 30);
-                snprintf(val_buf, sizeof(val_buf), "%3d%%", settings->panel_opacity);
-            }
+        if (row->kind == ROW_SLIDER) {
+            const int val = get_row_int_value(settings, row->id);
+            const float t = (float)(val - row->min_val) / (float)(row->max_val - row->min_val);
+            char val_buf[32];
+            snprintf(val_buf, sizeof(val_buf), row->slider_fmt, val);
             ascii_grid_draw_slider(grid, sx, ry, SLIDER_BAR_W, t, g, fg_dim, fg_acc, bg);
             ascii_grid_put_str(grid, sx + SLIDER_BAR_W + 1, ry, val_buf, fg, bg, CELL_FLAG_NONE);
-#ifndef PLATFORM_WEB
-        } else if (i == SET_ALWAYS_ON_TOP || i == SET_DECORATIONS || i == SET_ANIMATIONS) {
-            bool on = false;
-            if (i == SET_ALWAYS_ON_TOP) on = settings->always_on_top;
-            else if (i == SET_DECORATIONS) on = settings->decorated;
-            else on = settings->animations;
-
+        } else if (row->kind == ROW_TOGGLE) {
+            const bool on = (get_row_int_value(settings, row->id) != 0);
             const int vx = pr.x + pr.w - 13;
-            ascii_grid_put_str(grid, vx, ry, on ? "[1]  ON " : "[0]  OFF",
+            ascii_grid_put_str(grid, vx, ry, on ? row->on_text : row->off_text,
                                on ? fg_acc : fg_dim, bg, CELL_FLAG_NONE);
-#else
-        } else if (i == SET_ANIMATIONS) {
-            const bool on = settings->animations;
-            const int vx = pr.x + pr.w - 13;
-            ascii_grid_put_str(grid, vx, ry, on ? "[1]  ON " : "[0]  OFF",
-                               on ? fg_acc : fg_dim, bg, CELL_FLAG_NONE);
-#endif
         } else {
-            const char *opt = "";
-            if (i == SET_CHARSET) opt = charset_mode_name(settings->charset);
-            else if (i == SET_THEME) opt = palette->name;
-            else if (i == SET_SHADOW_DEPTH) opt = shadow_depth_name(settings->shadow_depth);
-            else if (i == SET_BACKDROP) opt = backdrop_mode_name(settings->backdrop_mode);
+            CellRect left_btn, text_rect, right_btn;
+            cycle_widget_rects(pr, ry, &left_btn, &text_rect, &right_btn);
 
+            const bool hover_l = (state->hover_arrow_row == i && state->hover_arrow_dir == -1);
+            const bool hover_r = (state->hover_arrow_row == i && state->hover_arrow_dir == 1);
+
+            const Color btn_hover_bg = selected ? panel_bg : palette->accent;
+            const Color btn_hover_fg = selected ? palette->accent : palette->accent_text;
+
+            const Color l_bg = hover_l ? btn_hover_bg : bg;
+            const Color l_fg = hover_l ? btn_hover_fg : fg_acc;
+            const Color r_bg = hover_r ? btn_hover_bg : bg;
+            const Color r_fg = hover_r ? btn_hover_fg : fg_acc;
+
+            ascii_grid_set(grid, left_btn.x + 0, ry, '[', hover_l ? l_fg : fg_dim, l_bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, left_btn.x + 1, ry, g->arrow_l, l_fg, l_bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, left_btn.x + 2, ry, ']', hover_l ? l_fg : fg_dim, l_bg, CELL_FLAG_NONE);
+
+            const char *opt = get_row_cycle_label(settings, palette, row->id);
             const int opt_len = GetCodepointCount(opt);
-            const int total_w = opt_len + 4;
-            const int vx = pr.x + pr.w - 3 - total_w;
-            ascii_grid_set(grid, vx, ry, g->arrow_l, fg_acc, bg, CELL_FLAG_NONE);
-            ascii_grid_put_str(grid, vx + 2, ry, opt, fg, bg, CELL_FLAG_NONE);
-            ascii_grid_set(grid, vx + 2 + opt_len + 1, ry, g->arrow_r, fg_acc, bg, CELL_FLAG_NONE);
+            const int pad = (opt_len < text_rect.w) ? (text_rect.w - opt_len) / 2 : 0;
+            ascii_grid_put_str_clipped(grid, text_rect.x + pad, ry, text_rect.w - pad,
+                                       opt, fg, bg, CELL_FLAG_NONE);
+
+            ascii_grid_set(grid, right_btn.x + 0, ry, '[', hover_r ? r_fg : fg_dim, r_bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, right_btn.x + 1, ry, g->arrow_r, r_fg, r_bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, right_btn.x + 2, ry, ']', hover_r ? r_fg : fg_dim, r_bg, CELL_FLAG_NONE);
         }
     }
 
-    ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 5 + SET_ROW_COUNT, pr.w - 6, g, palette->stipple, panel_bg);
+    ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 5 + row_count, pr.w - 6, g, palette->stipple, panel_bg);
 
-    const int btn_y = pr.y + 6 + SET_ROW_COUNT;
-    const int inner_w = pr.w - 8;
-    const int half_w = (inner_w - 2) / 2;
-    const int left_bx = pr.x + 4;
-    const int right_bx = left_bx + half_w + 2;
-    const int right_w = inner_w - half_w - 2;
-
-    draw_action_box(grid, left_bx, btn_y, half_w, "[ RESET DEFAULTS ]",
-                    state->settings_selected == SET_ACTION_RESET, palette, g, panel_bg);
-    draw_action_box(grid, right_bx, btn_y, right_w,
-                    (settings->charset == CHARSET_UNICODE) ? "[ ◄ BACK TO MENU ]" : "[ < BACK TO MENU ]",
-                    state->settings_selected == SET_ACTION_BACK, palette, g, panel_bg);
+    const bool use_unicode = (settings->charset == CHARSET_UNICODE);
+    for (int a = 0; a < layout.action_count; a++) {
+        const CellRect brect = action_button_rect(pr, row_count, layout.action_count, a);
+        const char *label = use_unicode ? layout.actions[a].label_unicode : layout.actions[a].label_ascii;
+        draw_action_box(grid, brect, label, selected_idx == row_count + a, palette, g, panel_bg);
+    }
 }
 
 void menu_ui_draw(MenuState *state, AsciiGrid *grid,
@@ -998,14 +888,14 @@ void menu_ui_draw(MenuState *state, AsciiGrid *grid,
     if (state->open_progress <= 0.01f) return;
 
     const MenuScreen active = (state->screen != MENU_CLOSED) ? state->screen : state->last_open_screen;
-    const PanelRect full_pr = compute_panel_rect(grid, active);
-    const float eased = ascii_ease_out_cubic(state->open_progress);
+    const CellRect full_pr = compute_panel_rect(grid, active);
+    const float eased = util_ease_out_cubic(state->open_progress);
 
     Color panel_bg = palette->panel_bg;
     panel_bg.a = (unsigned char)((float)settings->panel_opacity * 2.55f * eased);
 
     if (eased < 0.96f) {
-        PanelRect anim_pr = full_pr;
+        CellRect anim_pr = full_pr;
         anim_pr.h = (int)roundf((float)full_pr.h * eased);
         if (anim_pr.h < 3) anim_pr.h = 3;
         anim_pr.y = full_pr.y + (full_pr.h - anim_pr.h) / 2;
@@ -1022,9 +912,11 @@ void menu_ui_draw(MenuState *state, AsciiGrid *grid,
     }
 
     if (active == MENU_SIMULATION) {
-        draw_simulation_view(grid, full_pr, state, settings, palette, glyphs, time_sec, panel_bg);
+        draw_submenu_view(grid, full_pr, MENU_SIMULATION, state->sim_selected,
+                          state, settings, palette, glyphs, time_sec, panel_bg);
     } else if (active == MENU_SETTINGS) {
-        draw_settings_view(grid, full_pr, state, settings, palette, glyphs, time_sec, panel_bg);
+        draw_submenu_view(grid, full_pr, MENU_SETTINGS, state->settings_selected,
+                          state, settings, palette, glyphs, time_sec, panel_bg);
     } else {
         draw_main_view(grid, full_pr, state, settings, palette, glyphs, time_sec, panel_bg);
     }

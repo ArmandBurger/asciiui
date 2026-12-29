@@ -85,8 +85,8 @@ serve-wasm port="8080": build-wasm
 # Run 5-tier 280Hz fluid physics benchmark
 bench:
 	mkdir -p build/bench
-	gcc -std=c17 -O3 -march=native -ffast-math -fopenmp -Isrc -Ivendor/raylib/src \
-		tools/bench_fluid.c src/fluid_sim.c src/theme.c -lm -o build/bench/bench_fluid
+	gcc -std=c17 -O3 -march=native -ffast-math -fopenmp -Isrc \
+		tools/bench_fluid.c src/fluid_sim.c src/fluid_mgpcg.c src/config.c -lm -o build/bench/bench_fluid
 	./build/bench/bench_fluid
 
 # Remove all build artifacts and dist output

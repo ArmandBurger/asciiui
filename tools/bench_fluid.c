@@ -1,5 +1,5 @@
+#include "config.h"
 #include "fluid_sim.h"
-#include "theme.h"
 
 #include <math.h>
 #include <stdio.h>

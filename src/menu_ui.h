@@ -1,9 +1,9 @@
 #ifndef ASCIIUI_MENU_UI_H
 #define ASCIIUI_MENU_UI_H
 
-#include "ascii_art.h"
 #include "ascii_grid.h"
 #include "theme.h"
+#include "util.h"
 
 #include <stdbool.h>
 
@@ -23,6 +23,8 @@ typedef struct {
     int dragging_slider;     /* -1 = none */
     float drag_slider_x0;    /* Locked screen-pixel slider bounds while dragging */
     float drag_slider_x1;
+    int hover_arrow_row;     /* -1 = none */
+    int hover_arrow_dir;     /* -1 = left arrow, +1 = right arrow, 0 = none */
     float open_progress;     /* 0.0 (closed) .. 1.0 (open) */
     float view_decode;       /* 0.0 .. 1.0 text decode sweep */
     bool should_exit;

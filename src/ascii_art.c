@@ -3,34 +3,6 @@
 #include <math.h>
 #include <stddef.h>
 
-static Color blend_color(Color a, Color b, float t)
-{
-    if (t <= 0.0f) return a;
-    if (t >= 1.0f) return b;
-    Color out;
-    out.r = (unsigned char)((float)a.r + ((float)b.r - (float)a.r) * t);
-    out.g = (unsigned char)((float)a.g + ((float)b.g - (float)a.g) * t);
-    out.b = (unsigned char)((float)a.b + ((float)b.b - (float)a.b) * t);
-    out.a = (unsigned char)((float)a.a + ((float)b.a - (float)a.a) * t);
-    return out;
-}
-
-static Color scale_alpha(Color c, float factor)
-{
-    if (factor < 0.0f) factor = 0.0f;
-    if (factor > 1.0f) factor = 1.0f;
-    c.a = (unsigned char)((float)c.a * factor);
-    return c;
-}
-
-float ascii_ease_out_cubic(float t)
-{
-    if (t <= 0.0f) return 0.0f;
-    if (t >= 1.0f) return 1.0f;
-    const float inv = 1.0f - t;
-    return 1.0f - inv * inv * inv;
-}
-
 static const char *const k_wordmark_ascii[6] = {
     "  ___    _____   _____  _____  _____  _   _  _____ ",
     " / _ \\  /  ___| /  __ \\|_   _||_   _|| | | ||_   _|",
@@ -66,8 +38,8 @@ void ascii_art_draw_backdrop_dots(AsciiGrid *grid, const AppSettings *settings,
 {
     if (!grid || !settings || !palette || opacity_factor <= 0.01f) return;
 
-    const Color dot_fg = scale_alpha(palette->stipple, 0.24f * opacity_factor);
-    const int dot_cp = (settings->charset == CHARSET_UNICODE) ? 0x00B7 : '.'; /* · or . */
+    const Color dot_fg = util_scale_alpha(palette->stipple, 0.24f * opacity_factor);
+    const int dot_cp = (settings->charset == CHARSET_UNICODE) ? 0x00B7 : '.';
 
     for (int r = 0; r < grid->rows; r += 2) {
         const int col_offset = ((r / 2) % 2) * 2;
@@ -102,8 +74,8 @@ CellRect ascii_art_draw_hero(AsciiGrid *grid, const AppSettings *settings,
 
     const float alpha_scale = 1.0f - (dim_factor * 0.55f);
 
-    /* 1. Draw geometric diamond-bar emblem */
-    const Color emblem_fg = scale_alpha(palette->accent, alpha_scale);
+    /* 1. Geometric diamond-bar emblem */
+    const Color emblem_fg = util_scale_alpha(palette->accent, alpha_scale);
     for (int r = 0; r < emblem_rows; r++) {
         const char *ptr = emblem[r];
         int c = 0;
@@ -120,7 +92,7 @@ CellRect ascii_art_draw_hero(AsciiGrid *grid, const AppSettings *settings,
         }
     }
 
-    /* 2. Draw raised ASCIIUI wordmark with subtle diagonal shimmer sweep */
+    /* 2. Raised ASCIIUI wordmark with subtle diagonal shimmer sweep */
     const float cycle = (float)fmod(time_sec, 4.5);
     const float sweep_pos = -10.0f + (cycle / 2.2f) * (float)(logo_cols + 24);
 
@@ -139,10 +111,10 @@ CellRect ascii_art_draw_hero(AsciiGrid *grid, const AppSettings *settings,
                     const float dist = fabsf(diag - sweep_pos);
                     if (dist < 6.0f) {
                         const float k = 0.5f * (1.0f + cosf((dist / 6.0f) * 3.14159265f));
-                        fg = blend_color(palette->hero_fg, palette->hero_highlight, k * 0.85f);
+                        fg = util_lerp_color(palette->hero_fg, palette->hero_highlight, k * 0.85f);
                     }
                 }
-                fg = scale_alpha(fg, alpha_scale);
+                fg = util_scale_alpha(fg, alpha_scale);
                 ascii_grid_set(grid, logo_x + c, logo_y + r, cp, fg, BLANK, CELL_FLAG_RAISED);
             }
             c++;
@@ -150,7 +122,7 @@ CellRect ascii_art_draw_hero(AsciiGrid *grid, const AppSettings *settings,
         }
     }
 
-    /* 3. Draw quiet inverted [ TAB / ESC ]  MENU prompt pill below the wordmark */
+    /* 3. Quiet inverted [ TAB / ESC ] MENU prompt pill below the wordmark */
     const char *prompt_label = use_unicode
         ? "  [ TAB / ESC ]  ──►  MENU  "
         : "  [ TAB / ESC ]  -->  MENU  ";
@@ -161,13 +133,12 @@ CellRect ascii_art_draw_hero(AsciiGrid *grid, const AppSettings *settings,
     Color pill_bg = prompt_hovered ? palette->accent : palette->panel_bg;
     Color pill_fg = prompt_hovered ? palette->accent_text : palette->text_primary;
     pill_bg.a = (unsigned char)((prompt_hovered ? 245.0f : 220.0f) * alpha_scale);
-    pill_fg = scale_alpha(pill_fg, alpha_scale);
+    pill_fg = util_scale_alpha(pill_fg, alpha_scale);
 
     ascii_grid_put_str(grid, prompt_x, prompt_y, prompt_label, pill_fg, pill_bg, CELL_FLAG_NONE);
 
-    /* Subtle 1-cell stipple drop edge under the prompt pill */
     if (alpha_scale > 0.5f) {
-        const Color tip_fg = scale_alpha(palette->stipple, 0.7f * alpha_scale);
+        const Color tip_fg = util_scale_alpha(palette->stipple, 0.7f * alpha_scale);
         ascii_grid_set(grid, prompt_x + prompt_w, prompt_y, glyphs->shade_med, tip_fg, BLANK, CELL_FLAG_NONE);
     }
 

@@ -1,7 +1,7 @@
 #ifndef ASCIIUI_FLUID_SIM_H
 #define ASCIIUI_FLUID_SIM_H
 
-#include "theme.h"
+#include "config.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -110,10 +110,5 @@ void fluid_sim_paint_wall(FluidSim *sim, float gx, float gy, float radius, bool 
 void fluid_sim_emit_blob(FluidSim *sim, float gx, float gy, float vx, float vy, float radius, int count);
 
 void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt);
-
-/* Fast bilinear field sampling for decoupled ASCII rendering (u, v in [0, 1]) */
-void fluid_sim_sample(const FluidSim *sim, float norm_x, float norm_y,
-                      float *out_density, float *out_vx, float *out_vy,
-                      float *out_vorticity, float *out_pressure, float *out_user_wall);
 
 #endif /* ASCIIUI_FLUID_SIM_H */

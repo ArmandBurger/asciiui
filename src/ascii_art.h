@@ -3,17 +3,10 @@
 
 #include "ascii_grid.h"
 #include "theme.h"
+#include "util.h"
 
 #include <stdbool.h>
-
-typedef struct {
-    int x;
-    int y;
-    int w;
-    int h;
-} CellRect;
-
-float ascii_ease_out_cubic(float t);
+#include <stdint.h>
 
 /* Draws the subtle editorial dot-matrix pattern for Dimmed Scrim / Solid backdrops */
 void ascii_art_draw_backdrop_dots(AsciiGrid *grid, const AppSettings *settings,

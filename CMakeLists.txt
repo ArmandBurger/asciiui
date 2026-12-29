@@ -57,16 +57,47 @@ if(NOT EMSCRIPTEN)
     find_package(OpenMP)
 endif()
 
-add_executable(asciiui
-    src/main.c
-    src/theme.c
-    src/ascii_grid.c
-    src/ascii_art.c
-    src/fluid_sim.c
-    src/fluid_render.c
-    src/menu_ui.c
+# Embed standalone GLSL shaders into generated C headers at build time
+set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(ASCII_GRID_SHADER_SRC "${CMAKE_SOURCE_DIR}/shaders/ascii_grid.frag")
+set(ASCII_GRID_SHADER_HDR "${GENERATED_DIR}/ascii_grid_shader.h")
+
+add_custom_command(
+    OUTPUT "${ASCII_GRID_SHADER_HDR}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DINPUT_FILE=${ASCII_GRID_SHADER_SRC}"
+        "-DOUTPUT_FILE=${ASCII_GRID_SHADER_HDR}"
+        "-DSYMBOL_NAME=k_ascii_grid_frag_src"
+        -P "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
+    DEPENDS "${ASCII_GRID_SHADER_SRC}" "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
+    COMMENT "Embedding shader: shaders/ascii_grid.frag"
+    VERBATIM
 )
 
+if(EMSCRIPTEN)
+    set(ASCIIUI_PLATFORM_SRC src/platform_web.c)
+else()
+    set(ASCIIUI_PLATFORM_SRC src/platform_desktop.c)
+endif()
+
+add_executable(asciiui
+    src/main.c
+    src/app.c
+    src/config.c
+    src/theme.c
+    src/ascii_grid.c
+    src/ascii_renderer.c
+    src/ascii_art.c
+    src/fluid_sim.c
+    src/fluid_mgpcg.c
+    src/fluid_render.c
+    src/fluid_hud.c
+    src/menu_ui.c
+    ${ASCIIUI_PLATFORM_SRC}
+    "${ASCII_GRID_SHADER_HDR}"
+)
+
+target_include_directories(asciiui PRIVATE "${GENERATED_DIR}")
 target_link_libraries(asciiui PRIVATE raylib)
 
 if(EMSCRIPTEN)
