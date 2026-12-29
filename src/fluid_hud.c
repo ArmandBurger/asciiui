@@ -9,11 +9,12 @@
 typedef struct {
     char label[20];
     int id;
-    int kind; /* 0 = tool, 1 = zero-g, 2 = preset, 3 = letter_scale, 4 = letter_mode, 5 = flow_kind */
+    int kind; /* 0 = tool, 1 = zero-g, 2 = preset, 3 = letter_scale, 4 = letter_mode, 5 = flow_kind, 6 = grav_dir, 7 = grav_cycle */
     bool sep_before;
 } HudButton;
 
-static int build_hud_buttons(const FluidHudState *hud, const AppSettings *settings,
+static int build_hud_buttons(const FluidHudState *hud, const FluidSim *sim,
+                             const AppSettings *settings,
                              HudButton *out, int max_count)
 {
     int n = 0;
@@ -23,6 +24,7 @@ static int build_hud_buttons(const FluidHudState *hud, const AppSettings *settin
         { "[STIR]",   SIM_TOOL_STIR   },
         { "[LETTER]", SIM_TOOL_LETTER },
         { "[FLOW]",   SIM_TOOL_FLOW   },
+        { "[GRAV]",   SIM_TOOL_GRAV   },
         { "[WALL]",   SIM_TOOL_WALL   },
         { "[POUR]",   SIM_TOOL_POUR   },
         { "[ERASE]",  SIM_TOOL_ERASE  }
@@ -34,6 +36,11 @@ static int build_hud_buttons(const FluidHudState *hud, const AppSettings *settin
         out[n].sep_before = false;
         n++;
     }
+
+    const bool bound_letter = (sim && sim->grav_letter_idx >= 0 &&
+                               sim->grav_letter_idx < FLUID_MAX_RIGID_LETTERS &&
+                               sim->letters.items[sim->grav_letter_idx].active);
+    const char bound_ch = bound_letter ? sim->letters.items[sim->grav_letter_idx].ch : 'A';
 
     if (hud->active_tool == SIM_TOOL_LETTER && n + 2 <= max_count) {
         snprintf(out[n].label, sizeof(out[n].label), "['%c' %dx]", hud->letter_char, hud->letter_scale);
@@ -57,10 +64,55 @@ static int build_hud_buttons(const FluidHudState *hud, const AppSettings *settin
         out[n].kind = 5;
         out[n].sep_before = true;
         n++;
-    } else if (n < max_count) {
+    } else if (hud->active_tool == SIM_TOOL_GRAV && n + 6 <= max_count) {
+        static const struct { const char *u; const char *a; SimGravityDir dir; } k_dirs[4] = {
+            { "[↓]", "[v]", SIM_GRAV_DIR_BOTTOM },
+            { "[↑]", "[^]", SIM_GRAV_DIR_TOP    },
+            { "[←]", "[<]", SIM_GRAV_DIR_LEFT   },
+            { "[→]", "[>]", SIM_GRAV_DIR_RIGHT  }
+        };
+        for (int i = 0; i < 4; i++) {
+            snprintf(out[n].label, sizeof(out[n].label), "%s", use_unicode ? k_dirs[i].u : k_dirs[i].a);
+            out[n].id = (int)k_dirs[i].dir;
+            out[n].kind = 6;
+            out[n].sep_before = (i == 0);
+            n++;
+        }
+        if (bound_letter) {
+            snprintf(out[n].label, sizeof(out[n].label), use_unicode ? "[╬'%c']" : "[@'%c']", bound_ch);
+        } else {
+            snprintf(out[n].label, sizeof(out[n].label), "%s", use_unicode ? "[╬]" : "[@]");
+        }
+        out[n].id = (int)SIM_GRAV_DIR_POINT;
+        out[n].kind = 6;
+        out[n].sep_before = false;
+        n++;
+
         snprintf(out[n].label, sizeof(out[n].label), "[0G]");
         out[n].id = 0;
         out[n].kind = 1;
+        out[n].sep_before = false;
+        n++;
+    } else if (n < max_count) {
+        if (settings->sim_gravity == SIM_GRAV_ZERO) {
+            snprintf(out[n].label, sizeof(out[n].label), "[0G]");
+        } else if (settings->sim_gravity_dir == SIM_GRAV_DIR_TOP) {
+            snprintf(out[n].label, sizeof(out[n].label), "%s", use_unicode ? "[↑G]" : "[^G]");
+        } else if (settings->sim_gravity_dir == SIM_GRAV_DIR_LEFT) {
+            snprintf(out[n].label, sizeof(out[n].label), "%s", use_unicode ? "[←G]" : "[<G]");
+        } else if (settings->sim_gravity_dir == SIM_GRAV_DIR_RIGHT) {
+            snprintf(out[n].label, sizeof(out[n].label), "%s", use_unicode ? "[→G]" : "[>G]");
+        } else if (settings->sim_gravity_dir == SIM_GRAV_DIR_POINT) {
+            if (bound_letter) {
+                snprintf(out[n].label, sizeof(out[n].label), use_unicode ? "[╬'%c']" : "[@'%c']", bound_ch);
+            } else {
+                snprintf(out[n].label, sizeof(out[n].label), "%s", use_unicode ? "[╬G]" : "[@G]");
+            }
+        } else {
+            snprintf(out[n].label, sizeof(out[n].label), "%s", use_unicode ? "[↓G]" : "[vG]");
+        }
+        out[n].id = 0;
+        out[n].kind = 7;
         out[n].sep_before = true;
         n++;
     }
@@ -92,16 +144,17 @@ void fluid_hud_init(FluidHudState *hud)
     hud->letter_scale = 2;
     hud->letter_mode = LETTER_BODY_FLOAT;
     hud->flow_kind = FLOW_NODE_SPIGOT;
+    hud->dragging_pinned_letter = -1;
     hud->vsync_enabled = true;
 }
 
-static bool handle_toolbar_click(FluidHudState *hud, AppSettings *settings,
+static bool handle_toolbar_click(FluidHudState *hud, FluidSim *sim, AppSettings *settings,
                                  const AsciiGrid *grid, int mc, int mr)
 {
     if (!settings->sim_hud_toolbar || mr != grid->rows - 1) return false;
 
-    HudButton btns[16];
-    const int btn_count = build_hud_buttons(hud, settings, btns, 16);
+    HudButton btns[24];
+    const int btn_count = build_hud_buttons(hud, sim, settings, btns, 24);
 
     int x = 1;
     for (int i = 0; i < btn_count; i++) {
@@ -128,6 +181,29 @@ static bool handle_toolbar_click(FluidHudState *hud, AppSettings *settings,
             } else if (kind == 5) {
                 hud->flow_kind = (hud->flow_kind == FLOW_NODE_SPIGOT)
                     ? FLOW_NODE_DRAIN : FLOW_NODE_SPIGOT;
+            } else if (kind == 6) {
+                const SimGravityDir next_dir = (SimGravityDir)id;
+                if (next_dir == SIM_GRAV_DIR_POINT &&
+                    settings->sim_gravity_dir == SIM_GRAV_DIR_POINT &&
+                    sim->grav_letter_idx >= 0) {
+                    /* Clicking [╬'A'] when bound to a letter detaches to a simple gravity point */
+                    fluid_sim_clear_gravity_letter(sim);
+                }
+                settings->sim_gravity_dir = next_dir;
+                if (settings->sim_gravity == SIM_GRAV_ZERO) {
+                    settings->sim_gravity = SIM_GRAV_EARTH;
+                }
+                hud->settings_changed = true;
+            } else if (kind == 7) {
+                if (settings->sim_gravity == SIM_GRAV_ZERO) {
+                    settings->sim_gravity = SIM_GRAV_EARTH;
+                    settings->sim_gravity_dir = SIM_GRAV_DIR_BOTTOM;
+                } else if (settings->sim_gravity_dir == SIM_GRAV_DIR_POINT) {
+                    settings->sim_gravity = SIM_GRAV_ZERO;
+                } else {
+                    settings->sim_gravity_dir = (SimGravityDir)((int)settings->sim_gravity_dir + 1);
+                }
+                hud->settings_changed = true;
             }
             return true;
         }
@@ -247,6 +323,17 @@ static void handle_keyboard_shortcuts(FluidHudState *hud, FluidSim *sim,
             hud->active_tool = SIM_TOOL_FLOW;
         }
         if (IsKeyPressed(KEY_G)) {
+            if (hud->active_tool != SIM_TOOL_GRAV) {
+                hud->active_tool = SIM_TOOL_GRAV;
+            } else {
+                settings->sim_gravity_dir = (SimGravityDir)(((int)settings->sim_gravity_dir + 1) % SIM_GRAV_DIR_COUNT);
+                if (settings->sim_gravity == SIM_GRAV_ZERO) {
+                    settings->sim_gravity = SIM_GRAV_EARTH;
+                }
+                hud->settings_changed = true;
+            }
+        }
+        if (IsKeyPressed(KEY_ZERO)) {
             settings->sim_gravity = (settings->sim_gravity == SIM_GRAV_ZERO)
                 ? SIM_GRAV_EARTH : SIM_GRAV_ZERO;
             hud->settings_changed = true;
@@ -303,6 +390,10 @@ static void handle_keyboard_shortcuts(FluidHudState *hud, FluidSim *sim,
         } else if (hud->active_tool == SIM_TOOL_FLOW) {
             hud->flow_kind = (hud->flow_kind == FLOW_NODE_SPIGOT)
                 ? FLOW_NODE_DRAIN : FLOW_NODE_SPIGOT;
+        } else if (hud->active_tool == SIM_TOOL_GRAV) {
+            const int delta = (wheel > 0.0f) ? 1 : -1;
+            settings->sim_gravity = (SimGravityMode)util_wrap_int((int)settings->sim_gravity, delta, SIM_GRAV_COUNT);
+            hud->settings_changed = true;
         }
     }
 
@@ -314,21 +405,25 @@ static void handle_keyboard_shortcuts(FluidHudState *hud, FluidSim *sim,
         }
     }
 
-    const float tilt_rate = 2.4f * dt;
-    if (IsKeyDown(KEY_LEFT))  sim->gravity_tilt_x -= tilt_rate;
-    if (IsKeyDown(KEY_RIGHT)) sim->gravity_tilt_x += tilt_rate;
-    if (IsKeyDown(KEY_UP))    sim->gravity_tilt_y -= tilt_rate;
-    if (IsKeyDown(KEY_DOWN)) {
-        sim->gravity_tilt_x *= fmaxf(0.0f, 1.0f - 6.0f * dt);
-        sim->gravity_tilt_y += tilt_rate;
-    }
-    const float tlen = hypotf(sim->gravity_tilt_x, sim->gravity_tilt_y);
-    if (tlen > 1e-4f) {
-        sim->gravity_tilt_x /= tlen;
-        sim->gravity_tilt_y /= tlen;
-    } else {
-        sim->gravity_tilt_x = 0.0f;
-        sim->gravity_tilt_y = 1.0f;
+    /* Arrow keys snap gravity cleanly to Top, Bottom, Left, or Right */
+    (void)sim;
+    (void)dt;
+    if (IsKeyPressed(KEY_UP)) {
+        settings->sim_gravity_dir = SIM_GRAV_DIR_TOP;
+        if (settings->sim_gravity == SIM_GRAV_ZERO) settings->sim_gravity = SIM_GRAV_EARTH;
+        hud->settings_changed = true;
+    } else if (IsKeyPressed(KEY_DOWN)) {
+        settings->sim_gravity_dir = SIM_GRAV_DIR_BOTTOM;
+        if (settings->sim_gravity == SIM_GRAV_ZERO) settings->sim_gravity = SIM_GRAV_EARTH;
+        hud->settings_changed = true;
+    } else if (IsKeyPressed(KEY_LEFT)) {
+        settings->sim_gravity_dir = SIM_GRAV_DIR_LEFT;
+        if (settings->sim_gravity == SIM_GRAV_ZERO) settings->sim_gravity = SIM_GRAV_EARTH;
+        hud->settings_changed = true;
+    } else if (IsKeyPressed(KEY_RIGHT)) {
+        settings->sim_gravity_dir = SIM_GRAV_DIR_RIGHT;
+        if (settings->sim_gravity == SIM_GRAV_ZERO) settings->sim_gravity = SIM_GRAV_EARTH;
+        hud->settings_changed = true;
     }
 }
 
@@ -346,6 +441,8 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
 
     if (menu_is_open) {
         hud->prev_mouse_valid = false;
+        hud->dragging_grav_point = false;
+        hud->dragging_pinned_letter = -1;
         rigid_world_grab_end(&sim->letters);
         while (GetCharPressed() != 0) {}
         return;
@@ -369,8 +466,10 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
     handle_keyboard_shortcuts(hud, sim, settings, dt);
 
     if (on_ui_grid && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        if (handle_toolbar_click(hud, settings, ui_grid, ui_mc, ui_mr)) {
+        if (handle_toolbar_click(hud, sim, settings, ui_grid, ui_mc, ui_mr)) {
             hud->prev_mouse_valid = false;
+            hud->dragging_grav_point = false;
+            hud->dragging_pinned_letter = -1;
             rigid_world_grab_end(&sim->letters);
             return;
         }
@@ -379,13 +478,16 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
     if (on_hud || hero_prompt_hovered) {
         hud->prev_mouse_valid = false;
         if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            hud->dragging_grav_point = false;
+            hud->dragging_pinned_letter = -1;
             rigid_world_grab_end(&sim->letters);
         }
         return;
     }
 
-    /* Update placement ghost preview for LETTER & FLOW tools */
-    if (mouse_on_canvas && !sim->letters.grab_active) {
+    /* Update placement ghost preview for LETTER, FLOW & GRAV tools */
+    if (mouse_on_canvas && !sim->letters.grab_active &&
+        !hud->dragging_grav_point && hud->dragging_pinned_letter < 0) {
         if (hud->active_tool == SIM_TOOL_LETTER && rigid_world_pick(&sim->letters, gx, gy, 0.5f) < 0) {
             hud->preview.active = true;
             hud->preview.tool = SIM_TOOL_LETTER;
@@ -408,6 +510,15 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
             hud->preview.at_limit = (kind == FLOW_NODE_SPIGOT)
                 ? (fluid_sim_emitter_count(sim) >= FLUID_MAX_FLOW_EMITTERS)
                 : (fluid_sim_drain_count(sim) >= FLUID_MAX_FLOW_DRAINS);
+        } else if (hud->active_tool == SIM_TOOL_GRAV) {
+            const int hit = rigid_world_pick(&sim->letters, gx, gy, 1.2f);
+            hud->preview.active = true;
+            hud->preview.tool = SIM_TOOL_GRAV;
+            hud->preview.gx = gx;
+            hud->preview.gy = gy;
+            hud->preview.grav_hover_letter = (hit >= 0);
+            hud->preview.grav_hover_char = (hit >= 0) ? sim->letters.items[hit].ch : ' ';
+            hud->preview.at_limit = false;
         }
     }
 
@@ -416,12 +527,16 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
     const bool ldown = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
     const bool rdown = IsMouseButtonDown(MOUSE_BUTTON_RIGHT);
 
-    /* Release grabbed physics letter when LMB goes up */
-    if (!ldown && sim->letters.grab_active) {
-        rigid_world_grab_end(&sim->letters);
+    /* Release grabbed physics letter / gravity drag when LMB goes up */
+    if (!ldown) {
+        hud->dragging_grav_point = false;
+        hud->dragging_pinned_letter = -1;
+        if (sim->letters.grab_active) {
+            rigid_world_grab_end(&sim->letters);
+        }
     }
 
-    /* Discrete press actions for grabbing, spawning letters, and placing flow nodes */
+    /* Discrete press actions for grabbing, spawning letters, flow nodes & gravity point */
     if (lpressed) {
         if (hud->active_tool == SIM_TOOL_STIR) {
             if (rigid_world_grab_begin(&sim->letters, gx, gy)) {
@@ -459,6 +574,30 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
                 hud->limit_flash_timer = 1.25f;
             }
             return;
+        } else if (hud->active_tool == SIM_TOOL_GRAV) {
+            if (settings->sim_gravity == SIM_GRAV_ZERO) {
+                settings->sim_gravity = SIM_GRAV_EARTH;
+            }
+            settings->sim_gravity_dir = SIM_GRAV_DIR_POINT;
+            hud->settings_changed = true;
+
+            const int hit = rigid_world_pick(&sim->letters, gx, gy, 1.2f);
+            if (hit >= 0) {
+                fluid_sim_set_gravity_letter(sim, hit);
+                if (sim->letters.items[hit].mode == LETTER_BODY_PIN) {
+                    /* Drag pinned / static hero gravity letter smoothly without releasing it */
+                    hud->dragging_pinned_letter = hit;
+                } else {
+                    rigid_world_grab_begin(&sim->letters, gx, gy);
+                }
+            } else {
+                fluid_sim_set_gravity_point(sim, gx, gy);
+                hud->dragging_grav_point = true;
+            }
+            hud->prev_gx = gx;
+            hud->prev_gy = gy;
+            hud->prev_mouse_valid = true;
+            return;
         }
     }
 
@@ -478,6 +617,18 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
             if (fluid_sim_remove_flow_node_near(sim, gx, gy, (float)sim->ny * 0.08f)) {
                 return;
             }
+        } else if (hud->active_tool == SIM_TOOL_GRAV) {
+            const int hit = rigid_world_pick(&sim->letters, gx, gy, 1.2f);
+            if (hit >= 0) {
+                rigid_world_toggle_pin(&sim->letters, hit);
+                sim->solid_dirty = true;
+                return;
+            }
+            if (settings->sim_gravity_dir == SIM_GRAV_DIR_POINT) {
+                settings->sim_gravity_dir = SIM_GRAV_DIR_BOTTOM;
+                hud->settings_changed = true;
+                return;
+            }
         } else if (hud->active_tool == SIM_TOOL_STIR) {
             const int hit = rigid_world_pick(&sim->letters, gx, gy, 1.0f);
             if (hit >= 0) {
@@ -488,7 +639,25 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
         }
     }
 
-    /* Continue dragging an actively grabbed physics letter */
+    /* Continue dragging gravity point, pinned gravity letter, or grabbed dynamic letter */
+    if (ldown && hud->dragging_grav_point) {
+        fluid_sim_set_gravity_point(sim, gx, gy);
+        hud->prev_gx = gx;
+        hud->prev_gy = gy;
+        hud->prev_mouse_valid = true;
+        return;
+    }
+    if (ldown && hud->dragging_pinned_letter >= 0) {
+        if (rigid_world_move_pinned(&sim->letters, hud->dragging_pinned_letter,
+                                    gx, gy, sim->nx, sim->ny)) {
+            fluid_sim_set_gravity_letter(sim, hud->dragging_pinned_letter);
+            sim->solid_dirty = true;
+        }
+        hud->prev_gx = gx;
+        hud->prev_gy = gy;
+        hud->prev_mouse_valid = true;
+        return;
+    }
     if (sim->letters.grab_active && ldown) {
         rigid_world_grab_move(&sim->letters, gx, gy);
         hud->prev_gx = gx;
@@ -508,7 +677,8 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
         vy = (gy - hud->prev_gy) / dt;
     }
 
-    if (rdown && hud->active_tool != SIM_TOOL_LETTER && hud->active_tool != SIM_TOOL_FLOW) {
+    if (rdown && hud->active_tool != SIM_TOOL_LETTER &&
+        hud->active_tool != SIM_TOOL_FLOW && hud->active_tool != SIM_TOOL_GRAV) {
         const bool erase = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
         const float radius = (float)sim->ny * 0.032f;
         if (hud->prev_mouse_valid) {
@@ -614,8 +784,8 @@ void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
     const int sw = GetCodepointCount(stats);
     const int max_left_x = grid->cols - sw - 2;
 
-    HudButton btns[16];
-    const int btn_count = build_hud_buttons(hud, settings, btns, 16);
+    HudButton btns[24];
+    const int btn_count = build_hud_buttons(hud, sim, settings, btns, 24);
 
     int x = 1;
     for (int i = 0; i < btn_count; i++) {
@@ -634,6 +804,12 @@ void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
             active = (settings->sim_gravity == SIM_GRAV_ZERO);
         } else if (btns[i].kind == 2) {
             active = ((int)settings->sim_preset == btns[i].id);
+        } else if (btns[i].kind == 6) {
+            active = (settings->sim_gravity != SIM_GRAV_ZERO &&
+                      (int)settings->sim_gravity_dir == btns[i].id);
+        } else if (btns[i].kind == 7) {
+            active = (settings->sim_gravity == SIM_GRAV_ZERO ||
+                      settings->sim_gravity_dir != SIM_GRAV_DIR_BOTTOM);
         } else if (btns[i].kind >= 3) {
             active = true;
         }

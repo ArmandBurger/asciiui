@@ -26,6 +26,8 @@ typedef struct {
     int letter_scale;
     LetterBodyMode letter_mode;
     FlowNodeKind flow_kind;
+    bool grav_hover_letter;
+    char grav_hover_char;
     bool at_limit;
 } FluidCursorPreview;
 

@@ -216,6 +216,9 @@ bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
     sim->logo_obstacle_enabled = true;
     sim->gravity_tilt_x = 0.0f;
     sim->gravity_tilt_y = 1.0f;
+    sim->grav_point_x = (float)nx * 0.5f;
+    sim->grav_point_y = (float)ny * 0.5f;
+    sim->grav_letter_idx = -1;
 
     const size_t n_cells = (size_t)nx * (size_t)ny;
     const size_t n_u = (size_t)(nx + 1) * (size_t)ny;
@@ -397,6 +400,7 @@ void fluid_sim_clear_all_objects(FluidSim *sim)
     fluid_sim_clear_user_walls(sim);
     fluid_sim_clear_flow_nodes(sim);
     rigid_world_clear(&sim->letters);
+    sim->grav_letter_idx = -1;
     if (sim->rigid_sdf) {
         const int n = sim->nx * sim->ny;
         for (int i = 0; i < n; i++) {
@@ -626,6 +630,9 @@ void fluid_sim_load_preset(FluidSim *sim, SimPreset preset)
     sim->emitter_accum = 0.0f;
     sim->gravity_tilt_x = 0.0f;
     sim->gravity_tilt_y = 1.0f;
+    sim->grav_point_x = (float)sim->nx * 0.5f;
+    sim->grav_point_y = (float)sim->ny * 0.5f;
+    sim->grav_letter_idx = -1;
 
     rigid_world_clear(&sim->letters);
     fluid_sim_clear_flow_nodes(sim);
@@ -1057,6 +1064,33 @@ static inline void relax_particle_density_one(const FluidSim *sim, int nx, int n
     }
 }
 
+void fluid_sim_set_gravity_point(FluidSim *sim, float gx, float gy)
+{
+    if (!sim) return;
+    sim->grav_letter_idx = -1;
+    sim->grav_point_x = clampf_val(gx, 2.0f, (float)sim->nx - 2.0f);
+    sim->grav_point_y = clampf_val(gy, 2.0f, (float)sim->ny - 2.0f);
+}
+
+void fluid_sim_set_gravity_letter(FluidSim *sim, int letter_idx)
+{
+    if (!sim) return;
+    if (letter_idx >= 0 && letter_idx < FLUID_MAX_RIGID_LETTERS &&
+        sim->letters.items[letter_idx].active) {
+        sim->grav_letter_idx = letter_idx;
+        sim->grav_point_x = sim->letters.items[letter_idx].x;
+        sim->grav_point_y = sim->letters.items[letter_idx].y;
+    } else {
+        sim->grav_letter_idx = -1;
+    }
+}
+
+void fluid_sim_clear_gravity_letter(FluidSim *sim)
+{
+    if (!sim) return;
+    sim->grav_letter_idx = -1;
+}
+
 void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
 {
     if (!sim || !settings) return;
@@ -1072,14 +1106,68 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     const int n_u = nxp * ny;
     const int n_v = nx * (ny + 1);
 
-    /* Compute gravity vector once for both fluid and rigid letters */
+    /* Sync gravity point if bound to a rigid letter (auto-detach if letter removed) */
+    if (sim->grav_letter_idx >= 0) {
+        if (sim->grav_letter_idx < FLUID_MAX_RIGID_LETTERS &&
+            sim->letters.items[sim->grav_letter_idx].active) {
+            sim->grav_point_x = sim->letters.items[sim->grav_letter_idx].x;
+            sim->grav_point_y = sim->letters.items[sim->grav_letter_idx].y;
+        } else {
+            sim->grav_letter_idx = -1;
+        }
+    }
+
+    /* Compute gravity field (directional bottom/top/left/right or radial point) */
     float g_mag = 56.0f * ((float)ny / 96.0f);
     if (settings->sim_gravity == SIM_GRAV_ZERO) g_mag = 0.0f;
     else if (settings->sim_gravity == SIM_GRAV_LOW) g_mag *= 0.4f;
     else if (settings->sim_gravity == SIM_GRAV_HIGH) g_mag *= 1.8f;
 
-    const float grav_x = sim->gravity_tilt_x * g_mag;
-    const float grav_y = sim->gravity_tilt_y * g_mag;
+    RigidGravityField gfield;
+    memset(&gfield, 0, sizeof(gfield));
+    gfield.anchor_letter_idx = -1;
+
+    switch (settings->sim_gravity_dir) {
+        case SIM_GRAV_DIR_TOP:
+            sim->gravity_tilt_x = 0.0f;
+            sim->gravity_tilt_y = -1.0f;
+            gfield.gx = 0.0f;
+            gfield.gy = -g_mag;
+            break;
+        case SIM_GRAV_DIR_LEFT:
+            sim->gravity_tilt_x = -1.0f;
+            sim->gravity_tilt_y = 0.0f;
+            gfield.gx = -g_mag;
+            gfield.gy = 0.0f;
+            break;
+        case SIM_GRAV_DIR_RIGHT:
+            sim->gravity_tilt_x = 1.0f;
+            sim->gravity_tilt_y = 0.0f;
+            gfield.gx = g_mag;
+            gfield.gy = 0.0f;
+            break;
+        case SIM_GRAV_DIR_POINT: {
+            gfield.is_point = true;
+            gfield.point_x = sim->grav_point_x;
+            gfield.point_y = sim->grav_point_y;
+            gfield.mag = g_mag;
+            float soft_r = fmaxf(2.5f, (float)ny * 0.045f);
+            if (sim->grav_letter_idx >= 0) {
+                const RigidLetter *anchor = &sim->letters.items[sim->grav_letter_idx];
+                soft_r = fmaxf(soft_r, anchor->bound_r * 0.55f);
+                gfield.anchor_letter_idx = sim->grav_letter_idx;
+            }
+            gfield.soft_r = soft_r;
+            break;
+        }
+        case SIM_GRAV_DIR_BOTTOM:
+        default:
+            sim->gravity_tilt_x = 0.0f;
+            sim->gravity_tilt_y = 1.0f;
+            gfield.gx = 0.0f;
+            gfield.gy = g_mag;
+            break;
+    }
 
     /* 0. Decay impact foam & step dynamic rigid physics letters */
     const float foam_decay = expf(-dt * 7.5f);
@@ -1093,7 +1181,14 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
                          sim->density, sim->u, sim->v,
                          sim->solid_sdf, sim->user_wall_sdf,
                          sim->impact_foam,
-                         grav_x, grav_y, dt);
+                         &gfield, dt);
+        if (sim->grav_letter_idx >= 0 &&
+            sim->letters.items[sim->grav_letter_idx].active) {
+            sim->grav_point_x = sim->letters.items[sim->grav_letter_idx].x;
+            sim->grav_point_y = sim->letters.items[sim->grav_letter_idx].y;
+            gfield.point_x = sim->grav_point_x;
+            gfield.point_y = sim->grav_point_y;
+        }
         rigid_world_rasterize_sdf(&sim->letters, nx, ny,
                                   sim->rigid_sdf, sim->rigid_vx, sim->rigid_vy);
         sim->solid_dirty = true;
@@ -1262,31 +1357,76 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
         }
     }
 
-    /* 4. Normalize face velocities + classify cells + build smooth liquid_phi */
-    const float gx = grav_x;
-    const float gy = grav_y;
+    /* 4. Normalize face velocities + apply directional or point gravity + classify cells */
+    const float gx = gfield.gx;
+    const float gy = gfield.gy;
+    const bool is_pt_grav = gfield.is_point;
+    const float gpx = gfield.point_x;
+    const float gpy = gfield.point_y;
+    const float g_dt = gfield.mag * dt;
+    const float soft_r2 = gfield.soft_r * gfield.soft_r;
 
     #pragma omp parallel num_threads(g_threads) if (n_cells >= 65536)
     {
-        #pragma omp for schedule(static) nowait
-        for (int i = 0; i < n_u; i++) {
-            if (sim->u_theta[i] <= 1e-4f) {
-                sim->u[i] = 0.0f;
-                sim->u_valid[i] = 0;
-            } else if (sim->u_w[i] > 1e-6f) {
-                sim->u[i] = sim->u[i] / sim->u_w[i] + gx * dt;
-                sim->u_valid[i] = 1;
+        if (!is_pt_grav) {
+            #pragma omp for schedule(static) nowait
+            for (int i = 0; i < n_u; i++) {
+                if (sim->u_theta[i] <= 1e-4f) {
+                    sim->u[i] = 0.0f;
+                    sim->u_valid[i] = 0;
+                } else if (sim->u_w[i] > 1e-6f) {
+                    sim->u[i] = sim->u[i] / sim->u_w[i] + gx * dt;
+                    sim->u_valid[i] = 1;
+                }
             }
-        }
 
-        #pragma omp for schedule(static) nowait
-        for (int i = 0; i < n_v; i++) {
-            if (sim->v_theta[i] <= 1e-4f) {
-                sim->v[i] = 0.0f;
-                sim->v_valid[i] = 0;
-            } else if (sim->v_w[i] > 1e-6f) {
-                sim->v[i] = sim->v[i] / sim->v_w[i] + gy * dt;
-                sim->v_valid[i] = 1;
+            #pragma omp for schedule(static) nowait
+            for (int i = 0; i < n_v; i++) {
+                if (sim->v_theta[i] <= 1e-4f) {
+                    sim->v[i] = 0.0f;
+                    sim->v_valid[i] = 0;
+                } else if (sim->v_w[i] > 1e-6f) {
+                    sim->v[i] = sim->v[i] / sim->v_w[i] + gy * dt;
+                    sim->v_valid[i] = 1;
+                }
+            }
+        } else {
+            #pragma omp for schedule(static) nowait
+            for (int j = 0; j < ny; j++) {
+                const float dy = gpy - ((float)j + 0.5f);
+                const float dy2_s = dy * dy + soft_r2;
+                const int row = j * nxp;
+                for (int i = 0; i <= nx; i++) {
+                    const int idx = row + i;
+                    if (sim->u_theta[idx] <= 1e-4f) {
+                        sim->u[idx] = 0.0f;
+                        sim->u_valid[idx] = 0;
+                    } else if (sim->u_w[idx] > 1e-6f) {
+                        const float dx = gpx - (float)i;
+                        const float inv_d = 1.0f / sqrtf(dx * dx + dy2_s);
+                        sim->u[idx] = sim->u[idx] / sim->u_w[idx] + dx * inv_d * g_dt;
+                        sim->u_valid[idx] = 1;
+                    }
+                }
+            }
+
+            #pragma omp for schedule(static) nowait
+            for (int j = 0; j <= ny; j++) {
+                const float dy = gpy - (float)j;
+                const float dy2_s = dy * dy + soft_r2;
+                const int row = j * nx;
+                for (int i = 0; i < nx; i++) {
+                    const int idx = row + i;
+                    if (sim->v_theta[idx] <= 1e-4f) {
+                        sim->v[idx] = 0.0f;
+                        sim->v_valid[idx] = 0;
+                    } else if (sim->v_w[idx] > 1e-6f) {
+                        const float dx = gpx - ((float)i + 0.5f);
+                        const float inv_d = 1.0f / sqrtf(dx * dx + dy2_s);
+                        sim->v[idx] = sim->v[idx] / sim->v_w[idx] + dy * inv_d * g_dt;
+                        sim->v_valid[idx] = 1;
+                    }
+                }
             }
         }
 
@@ -1395,6 +1535,7 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
 
             /* Highlight high-speed splashes at free surfaces or against walls/letters */
             const bool near_air = (sim->cell_type[idx - nx] == FLUID_CELL_AIR ||
+                                   sim->cell_type[idx + nx] == FLUID_CELL_AIR ||
                                    sim->cell_type[idx - 1] == FLUID_CELL_AIR ||
                                    sim->cell_type[idx + 1] == FLUID_CELL_AIR);
             if (near_air || sim->solid_sdf[idx] < 1.6f) {

@@ -33,6 +33,7 @@ void settings_set_defaults(AppSettings *settings)
     settings->sim_palette = SIM_PALETTE_BRAILLE;
     settings->sim_quality = SIM_QUALITY_MED;
     settings->sim_gravity = SIM_GRAV_EARTH;
+    settings->sim_gravity_dir = SIM_GRAV_DIR_BOTTOM;
     settings->sim_spigot_flow = 70;
     settings->sim_viscosity = 4;
     settings->sim_logo_obstacle = true;
@@ -79,6 +80,8 @@ static void parse_line(AppSettings *settings, char *line)
         settings->sim_quality = (SimQuality)clamp_int(val, 0, SIM_QUALITY_COUNT - 1);
     } else if (strcmp(key, "sim_gravity") == 0) {
         settings->sim_gravity = (SimGravityMode)clamp_int(val, 0, SIM_GRAV_COUNT - 1);
+    } else if (strcmp(key, "sim_gravity_dir") == 0) {
+        settings->sim_gravity_dir = (SimGravityDir)clamp_int(val, 0, SIM_GRAV_DIR_COUNT - 1);
     } else if (strcmp(key, "sim_spigot_flow") == 0) {
         settings->sim_spigot_flow = clamp_int(val, 0, 100);
     } else if (strcmp(key, "sim_viscosity") == 0) {
@@ -128,6 +131,7 @@ size_t settings_format_text(const AppSettings *settings, char *out, size_t out_c
                            "sim_palette=%d\n"
                            "sim_quality=%d\n"
                            "sim_gravity=%d\n"
+                           "sim_gravity_dir=%d\n"
                            "sim_spigot_flow=%d\n"
                            "sim_viscosity=%d\n"
                            "sim_logo_obstacle=%d\n"
@@ -146,6 +150,7 @@ size_t settings_format_text(const AppSettings *settings, char *out, size_t out_c
                            (int)settings->sim_palette,
                            (int)settings->sim_quality,
                            (int)settings->sim_gravity,
+                           (int)settings->sim_gravity_dir,
                            settings->sim_spigot_flow,
                            settings->sim_viscosity,
                            settings->sim_logo_obstacle ? 1 : 0,
@@ -252,12 +257,25 @@ const char *sim_gravity_name(SimGravityMode grav)
     }
 }
 
+const char *sim_gravity_dir_name(SimGravityDir dir)
+{
+    switch (dir) {
+        case SIM_GRAV_DIR_BOTTOM: return "BOTTOM";
+        case SIM_GRAV_DIR_TOP:    return "TOP";
+        case SIM_GRAV_DIR_LEFT:   return "LEFT";
+        case SIM_GRAV_DIR_RIGHT:  return "RIGHT";
+        case SIM_GRAV_DIR_POINT:  return "POINT";
+        default:                  return "BOTTOM";
+    }
+}
+
 const char *sim_tool_name(SimTool tool)
 {
     switch (tool) {
         case SIM_TOOL_STIR:   return "STIR";
         case SIM_TOOL_LETTER: return "LETTER";
         case SIM_TOOL_FLOW:   return "FLOW";
+        case SIM_TOOL_GRAV:   return "GRAV";
         case SIM_TOOL_WALL:   return "WALL";
         case SIM_TOOL_POUR:   return "POUR";
         case SIM_TOOL_ERASE:  return "ERASE";

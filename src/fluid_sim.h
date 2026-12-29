@@ -108,6 +108,9 @@ typedef struct {
     bool solid_dirty;
     float gravity_tilt_x;  /* [-1..1] */
     float gravity_tilt_y;  /* [-1..1] */
+    float grav_point_x;    /* Controllable gravity point X in sim grid coords */
+    float grav_point_y;    /* Controllable gravity point Y in sim grid coords */
+    int grav_letter_idx;   /* >= 0 if gravity point is attached to letters.items[idx], else -1 */
     float emitter_accum;
     unsigned int rng_state;
 
@@ -140,6 +143,11 @@ int fluid_sim_drain_count(const FluidSim *sim);
 void fluid_sim_apply_stir(FluidSim *sim, float gx, float gy, float dvx, float dvy, float radius);
 void fluid_sim_paint_wall(FluidSim *sim, float gx, float gy, float radius, bool erase);
 void fluid_sim_emit_blob(FluidSim *sim, float gx, float gy, float vx, float vy, float radius, int count);
+
+/* Controllable gravity point (simple point or attached to an existing rigid letter) */
+void fluid_sim_set_gravity_point(FluidSim *sim, float gx, float gy);
+void fluid_sim_set_gravity_letter(FluidSim *sim, int letter_idx);
+void fluid_sim_clear_gravity_letter(FluidSim *sim);
 
 void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt);
 

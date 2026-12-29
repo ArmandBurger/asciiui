@@ -17,7 +17,7 @@ static float compute_ui_cell_scale(int win_w, int win_h, float glyph_aspect)
     /* Keep UI elements at a static 22px cell size independent of settings.cell_scale;
      * only shrink smoothly if the viewport itself is too small for the 68x22 submenu. */
     const float fit_w = (float)win_w / (72.0f * fmaxf(glyph_aspect, 0.4f));
-    const float fit_h = (float)win_h / 24.0f;
+    const float fit_h = (float)win_h / 25.0f;
     const float s = fminf(UI_BASE_CELL_SCALE, fminf(fit_w, fit_h));
     return fmaxf(UI_MIN_CELL_SCALE, floorf(s));
 }

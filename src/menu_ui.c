@@ -31,6 +31,7 @@ typedef enum {
     ID_SIM_QUALITY,
     ID_SIM_SPIGOT,
     ID_SIM_GRAVITY,
+    ID_SIM_GRAV_DIR,
     ID_SIM_VISCOSITY,
     ID_SIM_LOGO_OBS,
     ID_SIM_HUD,
@@ -100,6 +101,7 @@ static const SubmenuRowSpec k_sim_rows[] = {
     { ID_SIM_QUALITY,   "GRID QUALITY",  ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
     { ID_SIM_SPIGOT,    "SPIGOT FLOW",   ROW_SLIDER, 0, 100, 5, "%3d%%",NULL,        NULL,        false },
     { ID_SIM_GRAVITY,   "GRAVITY",       ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
+    { ID_SIM_GRAV_DIR,  "GRAVITY DIR",   ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
     { ID_SIM_VISCOSITY, "VISCOSITY",     ROW_SLIDER, 0, 100, 4, "%3d%%",NULL,        NULL,        false },
     { ID_SIM_LOGO_OBS,  "HERO LETTERS",  ROW_TOGGLE, 0, 1,   1, NULL,   "[1]  ON ",  "[0]  OFF",  false },
     { ID_SIM_HUD,       "HUD TOOLBAR",   ROW_TOGGLE, 0, 1,   1, NULL,   "[1]  ON ",  "[0]  OFF",  false },
@@ -171,12 +173,13 @@ static void format_marquee_text(MenuScreen screen, const AppSettings *s,
 {
     if (screen == MENU_SIMULATION) {
         snprintf(out, cap,
-                 " [%s] | VIZ:%s | PAL:%s | GRID:%s | GRAV:%s | FLOW:%d%% | VISC:%d%% | %s |",
+                 " [%s] | VIZ:%s | PAL:%s | GRID:%s | GRAV:%s (%s) | FLOW:%d%% | VISC:%d%% | %s |",
                  sim_preset_name(s->sim_preset),
                  sim_viz_name(s->sim_viz),
                  sim_palette_name(s->sim_palette),
                  sim_quality_name(s->sim_quality),
                  sim_gravity_name(s->sim_gravity),
+                 sim_gravity_dir_name(s->sim_gravity_dir),
                  s->sim_spigot_flow,
                  s->sim_viscosity,
                  s->sim_paused ? "PAUSED" : "RUNNING");
@@ -192,12 +195,13 @@ static void format_marquee_text(MenuScreen screen, const AppSettings *s,
                  sim_preset_name(s->sim_preset));
     } else {
         snprintf(out, cap,
-                 " [%s] | GRID:%s | PAL:%s | VIZ:%s | GRAV:%s | FLOW:%d%% | %s |",
+                 " [%s] | GRID:%s | PAL:%s | VIZ:%s | GRAV:%s (%s) | FLOW:%d%% | %s |",
                  sim_preset_name(s->sim_preset),
                  sim_quality_name(s->sim_quality),
                  sim_palette_name(s->sim_palette),
                  sim_viz_name(s->sim_viz),
                  sim_gravity_name(s->sim_gravity),
+                 sim_gravity_dir_name(s->sim_gravity_dir),
                  s->sim_spigot_flow,
                  s->sim_paused ? "PAUSED" : "RUNNING");
     }
@@ -281,6 +285,7 @@ static const char *get_row_cycle_label(const AppSettings *s, const ThemePalette 
         case ID_SIM_PALETTE:      return sim_palette_name(s->sim_palette);
         case ID_SIM_QUALITY:      return sim_quality_name(s->sim_quality);
         case ID_SIM_GRAVITY:      return sim_gravity_name(s->sim_gravity);
+        case ID_SIM_GRAV_DIR:     return sim_gravity_dir_name(s->sim_gravity_dir);
         case ID_SET_CHARSET:      return charset_mode_name(s->charset);
         case ID_SET_THEME:        return palette->name;
         case ID_SET_SHADOW_DEPTH: return shadow_depth_name(s->shadow_depth);
@@ -336,6 +341,13 @@ static void apply_row_delta(MenuState *state, AppSettings *s, const SubmenuRowSp
             break;
         case ID_SIM_GRAVITY:
             s->sim_gravity = (SimGravityMode)util_wrap_int((int)s->sim_gravity, delta, SIM_GRAV_COUNT);
+            state->settings_dirty = true;
+            break;
+        case ID_SIM_GRAV_DIR:
+            s->sim_gravity_dir = (SimGravityDir)util_wrap_int((int)s->sim_gravity_dir, delta, SIM_GRAV_DIR_COUNT);
+            if (s->sim_gravity == SIM_GRAV_ZERO) {
+                s->sim_gravity = SIM_GRAV_EARTH;
+            }
             state->settings_dirty = true;
             break;
         case ID_SIM_LOGO_OBS:

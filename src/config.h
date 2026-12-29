@@ -78,12 +78,22 @@ typedef enum {
 } SimGravityMode;
 
 typedef enum {
+    SIM_GRAV_DIR_BOTTOM = 0,
+    SIM_GRAV_DIR_TOP = 1,
+    SIM_GRAV_DIR_LEFT = 2,
+    SIM_GRAV_DIR_RIGHT = 3,
+    SIM_GRAV_DIR_POINT = 4,
+    SIM_GRAV_DIR_COUNT
+} SimGravityDir;
+
+typedef enum {
     SIM_TOOL_STIR = 0,
     SIM_TOOL_LETTER = 1,
     SIM_TOOL_FLOW = 2,
-    SIM_TOOL_WALL = 3,
-    SIM_TOOL_POUR = 4,
-    SIM_TOOL_ERASE = 5,
+    SIM_TOOL_GRAV = 3,
+    SIM_TOOL_WALL = 4,
+    SIM_TOOL_POUR = 5,
+    SIM_TOOL_ERASE = 6,
     SIM_TOOL_COUNT
 } SimTool;
 
@@ -104,6 +114,7 @@ typedef struct {
     SimWaterPalette sim_palette;
     SimQuality sim_quality;
     SimGravityMode sim_gravity;
+    SimGravityDir sim_gravity_dir;
     int sim_spigot_flow;  /* Percentage: 0..100 */
     int sim_viscosity;    /* Percentage: 0..100 */
     bool sim_logo_obstacle;
@@ -125,6 +136,7 @@ const char *sim_viz_name(SimVizMode viz);
 const char *sim_palette_name(SimWaterPalette pal);
 const char *sim_quality_name(SimQuality quality);
 const char *sim_gravity_name(SimGravityMode grav);
+const char *sim_gravity_dir_name(SimGravityDir dir);
 const char *sim_tool_name(SimTool tool);
 void sim_quality_dims(SimQuality quality, int *out_nx, int *out_ny, int *out_max_particles);
 

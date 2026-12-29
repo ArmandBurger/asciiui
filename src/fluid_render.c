@@ -121,6 +121,30 @@ static Color water_gradient_color(const ThemePalette *palette, float dens_n, flo
     return fg;
 }
 
+static inline bool cell_is_crest(const float *smooth_dens, int cols, int bottom_limit,
+                                 int c, int r, int grow, int grow_up, int grow_dn,
+                                 SimGravityDir dir, float thresh)
+{
+    switch (dir) {
+        case SIM_GRAV_DIR_TOP:
+            return (r + 1 < bottom_limit) ? (smooth_dens[grow_dn + c] < thresh) : true;
+        case SIM_GRAV_DIR_LEFT:
+            return (c + 1 < cols) ? (smooth_dens[grow + c + 1] < thresh) : true;
+        case SIM_GRAV_DIR_RIGHT:
+            return (c > 0) ? (smooth_dens[grow + c - 1] < thresh) : true;
+        case SIM_GRAV_DIR_POINT: {
+            const float du = (r > 0) ? smooth_dens[grow_up + c] : 0.0f;
+            const float dd = (r + 1 < bottom_limit) ? smooth_dens[grow_dn + c] : 0.0f;
+            const float dl = (c > 0) ? smooth_dens[grow + c - 1] : 0.0f;
+            const float dr = (c + 1 < cols) ? smooth_dens[grow + c + 1] : 0.0f;
+            return (du < thresh || dd < thresh || dl < thresh || dr < thresh);
+        }
+        case SIM_GRAV_DIR_BOTTOM:
+        default:
+            return (smooth_dens[grow_up + c] < thresh);
+    }
+}
+
 void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidSim *sim,
                           const AppSettings *settings, const ThemePalette *palette,
                           const GlyphSet *glyphs, const FluidCursorPreview *preview, float dt)
@@ -278,8 +302,9 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
                     }
                     if (bits == 0) continue;
 
-                    const float dens_above = state->smooth_dens[grow_up + c];
-                    const bool is_crest = (dens_above < 0.22f);
+                    const bool is_crest = cell_is_crest(state->smooth_dens, cols, bottom_limit,
+                                                        c, r, grow, grow_up, grow_dn,
+                                                        settings->sim_gravity_dir, 0.22f);
                     const float dens_n = util_clamp01((dens - 0.06f) / 1.05f);
                     const Color fg = water_gradient_color(palette, dens_n, spd_n, is_crest);
                     ascii_grid_set(grid, c, r, 0x2800 | bits, fg, cell_bg, CELL_FLAG_NONE);
@@ -289,7 +314,9 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
                 if (dens < 0.07f) continue;
 
                 const float dens_above = state->smooth_dens[grow_up + c];
-                const bool is_crest = (dens_above < 0.20f);
+                const bool is_crest = cell_is_crest(state->smooth_dens, cols, bottom_limit,
+                                                    c, r, grow, grow_up, grow_dn,
+                                                    settings->sim_gravity_dir, 0.20f);
                 const float dens_n = util_clamp01((dens - 0.07f) / 1.08f);
                 const Color fg = water_gradient_color(palette, dens_n, spd_n, is_crest);
                 int cp = '.';
@@ -420,6 +447,8 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
         if (!b->active) continue;
 
         const bool is_grabbed = (sim->letters.grab_active && sim->letters.grabbed_idx == bi);
+        const bool is_grav_letter = (settings->sim_gravity_dir == SIM_GRAV_DIR_POINT &&
+                                     sim->grav_letter_idx == bi);
         const float ca = cosf(-b->angle);
         const float sa = sinf(-b->angle);
         const float half_p = 0.56f * b->pixel_size;
@@ -443,7 +472,7 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
             edge_cp = use_unicode ? glyphs->block_full : '+';
         }
 
-        if (is_grabbed) {
+        if (is_grabbed || is_grav_letter) {
             base_fg = palette->accent;
         } else if (b->splash_flash > 0.05f) {
             base_fg = util_lerp_color(base_fg, palette->hero_highlight, b->splash_flash * 0.85f);
@@ -477,9 +506,47 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
                 ascii_grid_set(grid, c, r, cp, fg, grid->cells[grow + c].bg, CELL_FLAG_RAISED);
             }
         }
+
+        /* Draw inward gravity chevrons around the bound gravity letter */
+        if (is_grav_letter) {
+            const int mid_c = (c0 + c1) / 2;
+            const int mid_r = (r0 + r1) / 2;
+            const Color g_col = (settings->sim_gravity == SIM_GRAV_ZERO)
+                ? palette->text_muted : palette->accent;
+            const int cp_dn = use_unicode ? 0x2193 : 'v';
+            const int cp_up = use_unicode ? 0x2191 : '^';
+            const int cp_rt = use_unicode ? 0x2192 : '>';
+            const int cp_lt = use_unicode ? 0x2190 : '<';
+            if (r0 > 0)         ascii_grid_set(grid, mid_c, r0 - 1, cp_dn, g_col, grid->cells[(r0 - 1) * cols + mid_c].bg, CELL_FLAG_RAISED);
+            if (r1 + 1 < rows)  ascii_grid_set(grid, mid_c, r1 + 1, cp_up, g_col, grid->cells[(r1 + 1) * cols + mid_c].bg, CELL_FLAG_RAISED);
+            if (c0 > 0)         ascii_grid_set(grid, c0 - 1, mid_r, cp_rt, g_col, grid->cells[mid_r * cols + (c0 - 1)].bg, CELL_FLAG_RAISED);
+            if (c1 + 1 < cols)  ascii_grid_set(grid, c1 + 1, mid_r, cp_lt, g_col, grid->cells[mid_r * cols + (c1 + 1)].bg, CELL_FLAG_RAISED);
+        }
     }
 
-    /* 5. Placement cursor preview ghost for LETTER & FLOW tools */
+    /* 4b. Render active simple gravity point well (when POINT mode & not bound to a letter) */
+    if (settings->sim_gravity_dir == SIM_GRAV_DIR_POINT && sim->grav_letter_idx < 0) {
+        const int gc = util_clamp_int((int)roundf(sim->grav_point_x * cols_per_sim), 1, cols - 2);
+        const int gr = util_clamp_int((int)roundf(sim->grav_point_y * rows_per_sim), 1, rows - 2);
+        const bool is_zero = (settings->sim_gravity == SIM_GRAV_ZERO);
+        const Color core_bg = is_zero ? palette->panel_bg : palette->accent;
+        const Color core_fg = is_zero ? palette->text_muted : palette->accent_text;
+        const Color ray_fg = is_zero ? palette->text_muted : palette->accent;
+
+        const int cp_core = use_unicode ? 0x256C : '@'; /* ╬ or @ */
+        const int cp_dn = use_unicode ? 0x2193 : 'v';
+        const int cp_up = use_unicode ? 0x2191 : '^';
+        const int cp_rt = use_unicode ? 0x2192 : '>';
+        const int cp_lt = use_unicode ? 0x2190 : '<';
+
+        ascii_grid_set(grid, gc, gr, cp_core, core_fg, core_bg, CELL_FLAG_RAISED);
+        if (gr > 0)        ascii_grid_set(grid, gc, gr - 1, cp_dn, ray_fg, grid->cells[(gr - 1) * cols + gc].bg, CELL_FLAG_RAISED);
+        if (gr + 1 < rows) ascii_grid_set(grid, gc, gr + 1, cp_up, ray_fg, grid->cells[(gr + 1) * cols + gc].bg, CELL_FLAG_RAISED);
+        if (gc > 0)        ascii_grid_set(grid, gc - 1, gr, cp_rt, ray_fg, grid->cells[gr * cols + (gc - 1)].bg, CELL_FLAG_RAISED);
+        if (gc + 1 < cols) ascii_grid_set(grid, gc + 1, gr, cp_lt, ray_fg, grid->cells[gr * cols + (gc + 1)].bg, CELL_FLAG_RAISED);
+    }
+
+    /* 5. Placement cursor preview ghost for LETTER, FLOW & GRAV tools */
     if (preview && preview->active) {
         if (preview->tool == SIM_TOOL_LETTER) {
             const uint8_t *lrows = rigid_letter_glyph_rows(preview->letter_char);
@@ -527,6 +594,33 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
                 : (use_unicode ? "[◆]" : "[o]");
             Color fg = preview->at_limit ? (Color){ 235, 95, 85, 220 } : palette->accent;
             ascii_grid_put_str(grid, fc - 1, fr, tag, fg, BLANK, CELL_FLAG_NONE);
+        } else if (preview->tool == SIM_TOOL_GRAV) {
+            const int gc = util_clamp_int((int)roundf(preview->gx * cols_per_sim), 0, cols - 1);
+            const int gr = util_clamp_int((int)roundf(preview->gy * rows_per_sim), 0, rows - 1);
+            Color fg = palette->accent;
+            fg.a = 195;
+            if (preview->grav_hover_letter) {
+                char tag[16];
+                if (use_unicode) {
+                    tag[0] = '['; tag[1] = (char)0xE2; tag[2] = (char)0x95; tag[3] = (char)0xAC; /* ╬ */
+                    tag[4] = ' '; tag[5] = preview->grav_hover_char; tag[6] = ']'; tag[7] = '\0';
+                } else {
+                    tag[0] = '['; tag[1] = '@'; tag[2] = ' '; tag[3] = preview->grav_hover_char;
+                    tag[4] = ']'; tag[5] = '\0';
+                }
+                ascii_grid_put_str(grid, gc - 2, gr, tag, palette->accent_text, palette->accent, CELL_FLAG_NONE);
+            } else {
+                const int cp_core = use_unicode ? 0x256C : '@';
+                const int cp_dn = use_unicode ? 0x2193 : 'v';
+                const int cp_up = use_unicode ? 0x2191 : '^';
+                const int cp_rt = use_unicode ? 0x2192 : '>';
+                const int cp_lt = use_unicode ? 0x2190 : '<';
+                ascii_grid_set(grid, gc, gr, cp_core, fg, BLANK, CELL_FLAG_NONE);
+                if (gr > 0)        ascii_grid_set(grid, gc, gr - 1, cp_dn, fg, BLANK, CELL_FLAG_NONE);
+                if (gr + 1 < rows) ascii_grid_set(grid, gc, gr + 1, cp_up, fg, BLANK, CELL_FLAG_NONE);
+                if (gc > 0)        ascii_grid_set(grid, gc - 1, gr, cp_rt, fg, BLANK, CELL_FLAG_NONE);
+                if (gc + 1 < cols) ascii_grid_set(grid, gc + 1, gr, cp_lt, fg, BLANK, CELL_FLAG_NONE);
+            }
         }
     }
 }

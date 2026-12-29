@@ -339,6 +339,24 @@ bool rigid_world_toggle_pin(RigidLetterWorld *world, int idx)
     return true;
 }
 
+bool rigid_world_move_pinned(RigidLetterWorld *world, int idx, float gx, float gy,
+                             int sim_nx, int sim_ny)
+{
+    if (!world || idx < 0 || idx >= FLUID_MAX_RIGID_LETTERS) return false;
+    RigidLetter *b = &world->items[idx];
+    if (!b->active) return false;
+    const float pad_x = fminf(b->half_w + 1.8f, (float)sim_nx * 0.45f);
+    const float pad_y = fminf(b->half_h + 1.8f, (float)sim_ny * 0.45f);
+    b->x = clampf_r(gx, pad_x, (float)sim_nx - pad_x);
+    b->y = clampf_r(gy, pad_y, (float)sim_ny - pad_y);
+    b->home_x = b->x;
+    b->home_y = b->y;
+    b->vx = 0.0f;
+    b->vy = 0.0f;
+    b->omega = 0.0f;
+    return true;
+}
+
 int rigid_world_pick(const RigidLetterWorld *world, float gx, float gy, float extra_radius)
 {
     if (!world) return -1;
@@ -551,6 +569,31 @@ static void resolve_wall_contact(RigidLetter *b, float wx, float wy,
     }
 }
 
+static inline void eval_gravity_at(const RigidGravityField *grav, float wx, float wy,
+                                   float *out_gx, float *out_gy, float *out_dist)
+{
+    if (!grav->is_point) {
+        *out_gx = grav->gx;
+        *out_gy = grav->gy;
+        if (out_dist) *out_dist = 1e6f;
+        return;
+    }
+    const float dx = grav->point_x - wx;
+    const float dy = grav->point_y - wy;
+    const float d2 = dx * dx + dy * dy;
+    const float soft2 = grav->soft_r * grav->soft_r;
+    const float denom = sqrtf(d2 + soft2);
+    if (denom > 1e-5f && grav->mag > 0.0f) {
+        const float scale = grav->mag / denom;
+        *out_gx = dx * scale;
+        *out_gy = dy * scale;
+    } else {
+        *out_gx = 0.0f;
+        *out_gy = 0.0f;
+    }
+    if (out_dist) *out_dist = sqrtf(d2);
+}
+
 void rigid_world_step(RigidLetterWorld *world,
                       int nx, int ny,
                       const float *density,
@@ -559,17 +602,17 @@ void rigid_world_step(RigidLetterWorld *world,
                       const float *solid_sdf,
                       const float *user_wall_sdf,
                       float *impact_foam,
-                      float grav_x, float grav_y,
+                      const RigidGravityField *grav,
                       float dt)
 {
-    if (!world || world->count == 0 || dt <= 0.0f) return;
+    if (!world || !grav || world->count == 0 || dt <= 0.0f) return;
 
     const int nxp = nx + 1;
     const float max_lin_v = (float)nx * 0.70f;
     const float max_omega = 10.0f;
-    const float g_mag = hypotf(grav_x, grav_y);
-    const float g_dir_x = (g_mag > 1e-4f) ? (grav_x / g_mag) : 0.0f;
-    const float g_dir_y = (g_mag > 1e-4f) ? (grav_y / g_mag) : 1.0f;
+    const float unif_g_mag = hypotf(grav->gx, grav->gy);
+    const float unif_g_dir_x = (unif_g_mag > 1e-4f) ? (grav->gx / unif_g_mag) : 0.0f;
+    const float unif_g_dir_y = (unif_g_mag > 1e-4f) ? (grav->gy / unif_g_mag) : 1.0f;
 
     /* 1. Fluid buoyancy, hydrodynamic drag/torque, gravity, tether, and grab spring */
     for (int i = 0; i < FLUID_MAX_RIGID_LETTERS; i++) {
@@ -581,8 +624,15 @@ void rigid_world_step(RigidLetterWorld *world,
 
         if (b->mode == LETTER_BODY_PIN) continue;
 
-        float fx = b->mass * grav_x;
-        float fy = b->mass * grav_y;
+        const bool is_grav_anchor = (grav->is_point && grav->anchor_letter_idx == i);
+
+        float body_gx = 0.0f, body_gy = 0.0f;
+        if (!is_grav_anchor) {
+            eval_gravity_at(grav, b->x, b->y, &body_gx, &body_gy, NULL);
+        }
+
+        float fx = b->mass * body_gx;
+        float fy = b->mass * body_gy;
         float torque = 0.0f;
 
         const float ca = cosf(b->angle);
@@ -641,10 +691,30 @@ void rigid_world_step(RigidLetterWorld *world,
             const float avg_fill = fill_sum / (float)open_cnt;
             if (avg_fill < 0.22f) continue;
 
+            float loc_gx = 0.0f, loc_gy = 0.0f, g_dist = 1e6f;
+            float loc_g_mag = 0.0f;
+            float g_dir_x = unif_g_dir_x;
+            float g_dir_y = unif_g_dir_y;
+
+            if (!is_grav_anchor) {
+                if (grav->is_point) {
+                    eval_gravity_at(grav, wx, wy, &loc_gx, &loc_gy, &g_dist);
+                    loc_g_mag = hypotf(loc_gx, loc_gy);
+                    if (loc_g_mag > 1e-4f) {
+                        g_dir_x = loc_gx / loc_g_mag;
+                        g_dir_y = loc_gy / loc_g_mag;
+                    }
+                } else {
+                    loc_gx = grav->gx;
+                    loc_gy = grav->gy;
+                    loc_g_mag = unif_g_mag;
+                }
+            }
+
             /* Hydrostatic support check: free-falling droplets in mid-air are weightless
-             * and cannot exert buoyancy. Require connected fluid or floor beneath along +g. */
+             * and cannot exert buoyancy. Require connected fluid, floor, or gravity core along +g. */
             float buoy_gate = 0.0f;
-            if (g_mag > 1e-4f) {
+            if (loc_g_mag > 1e-4f) {
                 const float bx1 = wx + g_dir_x * support_dist;
                 const float by1 = wy + g_dir_y * support_dist;
                 const float bx2 = wx + g_dir_x * (support_dist * 1.85f);
@@ -653,11 +723,12 @@ void rigid_world_step(RigidLetterWorld *world,
                                          by1 < 2.2f || by1 > (float)ny - 2.2f ||
                                          bx2 < 2.2f || bx2 > (float)nx - 2.2f ||
                                          by2 < 2.2f || by2 > (float)ny - 2.2f);
+                const bool near_core = (grav->is_point && g_dist <= support_dist + 2.0f);
                 const float d_b1 = sample_grid(density, nx, ny, bx1, by1);
                 const float d_b2 = sample_grid(density, nx, ny, bx2, by2);
                 const float s_b1 = solid_sdf ? sample_grid(solid_sdf, nx, ny, bx1, by1) : 1.0f;
                 const float d_sup = fmaxf(d_b1, d_b2);
-                if (near_floor || s_b1 <= 0.0f) {
+                if (near_floor || near_core || s_b1 <= 0.0f) {
                     buoy_gate = 1.0f;
                 } else if (d_sup > 0.22f) {
                     buoy_gate = clampf_r((d_sup - 0.18f) / 0.55f, 0.0f, 1.0f);
@@ -669,8 +740,8 @@ void rigid_world_step(RigidLetterWorld *world,
 
             /* Buoyancy: strictly bounded <= 1.0 * water weight, gated by hydrostatic support */
             const float b_sub = sub * buoy_gate;
-            const float bfx = -b_sub * pix_area * grav_x;
-            const float bfy = -b_sub * pix_area * grav_y;
+            const float bfx = -b_sub * pix_area * loc_gx;
+            const float bfy = -b_sub * pix_area * loc_gy;
 
             const float fu = (w_sum > 1e-4f) ? (fu_sum / w_sum) : 0.0f;
             const float fv = (w_sum > 1e-4f) ? (fv_sum / w_sum) : 0.0f;
@@ -682,8 +753,9 @@ void rigid_world_step(RigidLetterWorld *world,
             const float rspd = hypotf(rvx, rvy);
             if (rspd > max_rel_spd) max_rel_spd = rspd;
 
-            /* Stable hydrodynamic drag force (only meaningful when actually immersed) */
-            const float drag_k = fminf(3.0f * b_sub * pix_area,
+            /* Stable hydrodynamic drag force (active when immersed, even for zero-g/anchor bodies) */
+            const float drag_sub = is_grav_anchor ? sub : b_sub;
+            const float drag_k = fminf(3.0f * drag_sub * pix_area,
                                        (0.28f * b->density_ratio * pix_area) / fmaxf(dt, 1e-4f));
             const float dfx = drag_k * rvx;
             const float dfy = drag_k * rvy;

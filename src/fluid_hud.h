@@ -24,6 +24,9 @@ typedef struct {
     float type_cursor_gy;
     bool type_cursor_valid;
 
+    bool dragging_grav_point;
+    int dragging_pinned_letter;
+
     float limit_flash_timer;
     FluidCursorPreview preview;
 
