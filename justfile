@@ -71,7 +71,7 @@ build-wasm: subset-web-font
 
 # Build and run native speed-optimized binary
 run: build-release
-	OMP_WAIT_POLICY=ACTIVE GOMP_SPINCOUNT=300000 ./build/release/asciiui
+	GOMP_SPINCOUNT=20000 ./build/release/asciiui
 
 # Build and run native Debug binary
 run-debug: build-debug

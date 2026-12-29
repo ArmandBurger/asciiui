@@ -56,7 +56,8 @@ static void mg_apply_operator(const MgLevel *lvl, const float *x, float *ax)
     const float *a_py = lvl->a_py;
     const uint8_t *active = lvl->active;
 
-    #pragma omp parallel for schedule(static) num_threads(8) if (nx * ny >= 65536)
+    const int n_threads = fluid_omp_threads(4);
+    #pragma omp parallel for schedule(static) num_threads(n_threads) if (nx * ny >= 65536)
     for (int j = 0; j < ny; j++) {
         const int row = j * nx;
         for (int i = 0; i < nx; i++) {
@@ -86,9 +87,41 @@ static void mg_smooth_rbgs(MgLevel *lvl, int sweeps, const uint8_t *lcp_wall_adj
     const uint8_t *active = lvl->active;
     float *x = lvl->x;
 
+    const int n_threads = fluid_omp_threads(4);
+    if (nx * ny >= 65536) {
+        #pragma omp parallel num_threads(n_threads)
+        {
+            for (int s = 0; s < sweeps; s++) {
+                for (int color = 0; color < 2; color++) {
+                    #pragma omp for schedule(static)
+                    for (int j = 0; j < ny; j++) {
+                        const int row = j * nx;
+                        const int start_i = (j + color) & 1;
+                        for (int i = start_i; i < nx; i += 2) {
+                            const int idx = row + i;
+                            if (!active[idx]) continue;
+
+                            float rhs = b[idx];
+                            if (i + 1 < nx) rhs -= a_px[idx] * x[idx + 1];
+                            if (i > 0)      rhs -= a_px[idx - 1] * x[idx - 1];
+                            if (j + 1 < ny) rhs -= a_py[idx] * x[idx + nx];
+                            if (j > 0)      rhs -= a_py[idx - nx] * x[idx - nx];
+
+                            float next_x = rhs / a_diag[idx];
+                            if (lcp_wall_adj != NULL && lcp_wall_adj[idx] && next_x < 0.0f) {
+                                next_x = 0.0f;
+                            }
+                            x[idx] = next_x;
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     for (int s = 0; s < sweeps; s++) {
         for (int color = 0; color < 2; color++) {
-            #pragma omp parallel for schedule(static) num_threads(8) if (nx * ny >= 65536)
             for (int j = 0; j < ny; j++) {
                 const int row = j * nx;
                 const int start_i = (j + color) & 1;
@@ -122,7 +155,6 @@ static void mg_build_coarse_operators(FluidSim *sim)
         const int cnx = coarse->nx;
         const int cny = coarse->ny;
 
-        #pragma omp parallel for schedule(static) num_threads(8) if (cnx * cny >= 16384)
         for (int J = 0; J < cny; J++) {
             const int j0 = J * 2;
             const int j1 = j0 + 1;
@@ -157,7 +189,6 @@ static void mg_build_coarse_operators(FluidSim *sim)
         }
 
         /* Compute Galerkin coarse diagonal = sum(|off_diag|) + 0.25 * sum(fine Dirichlet excess) */
-        #pragma omp parallel for schedule(static) num_threads(8) if (cnx * cny >= 16384)
         for (int J = 0; J < cny; J++) {
             const int j0 = J * 2;
             const int j1 = j0 + 1;
@@ -213,7 +244,8 @@ static void mg_vcycle(FluidSim *sim)
         mg_smooth_rbgs(lvl, 1, NULL);
         mg_apply_operator(lvl, lvl->x, lvl->r);
 
-        #pragma omp parallel for schedule(static) num_threads(8) if (n >= 65536)
+        const int n_threads = fluid_omp_threads(4);
+        #pragma omp parallel for schedule(static) num_threads(n_threads) if (n >= 65536)
         for (int i = 0; i < n; i++) {
             lvl->r[i] = lvl->active[i] ? (lvl->b[i] - lvl->r[i]) : 0.0f;
         }
@@ -221,7 +253,6 @@ static void mg_vcycle(FluidSim *sim)
         const int fnx = lvl->nx;
         const int cnx = coarse->nx;
         const int cny = coarse->ny;
-        #pragma omp parallel for schedule(static) num_threads(8) if (cnx * cny >= 16384)
         for (int J = 0; J < cny; J++) {
             const int j0 = J * 2;
             const int j1 = j0 + 1;
@@ -252,7 +283,8 @@ static void mg_vcycle(FluidSim *sim)
         const int fnx = lvl->nx;
         const int cnx = coarse->nx;
 
-        #pragma omp parallel for schedule(static) num_threads(8) if (fnx * lvl->ny >= 65536)
+        const int n_threads = fluid_omp_threads(4);
+        #pragma omp parallel for schedule(static) num_threads(n_threads) if (fnx * lvl->ny >= 65536)
         for (int j = 0; j < lvl->ny; j++) {
             const int J = j / 2;
             const int frow = j * fnx;
@@ -278,8 +310,9 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
     MgLevel *lvl0 = &sim->mg[0];
 
     /* 1. Assemble level-0 variational cut-cell + ghost-fluid SPD Poisson system */
+    const int n_threads = fluid_omp_threads(4);
     int fluid_count = 0;
-    #pragma omp parallel for schedule(static) reduction(+:fluid_count) num_threads(8) if (n >= 65536)
+    #pragma omp parallel for schedule(static) reduction(+:fluid_count) num_threads(n_threads) if (n >= 65536)
     for (int j = 0; j < ny; j++) {
         const int row = j * nx;
         for (int i = 0; i < nx; i++) {
@@ -465,7 +498,7 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
     /* 4. Final Projected RBGS LCP sweeps on wall-adjacent cells so water peels off overhangs */
     memcpy(lvl0->x, x, (size_t)n * sizeof(float));
 
-    #pragma omp parallel for schedule(static) num_threads(8) if (n >= 65536)
+    #pragma omp parallel for schedule(static) num_threads(n_threads) if (n >= 65536)
     for (int j = 0; j < ny; j++) {
         const int row = j * nx;
         for (int i = 0; i < nx; i++) {

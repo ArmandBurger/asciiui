@@ -593,8 +593,9 @@ static void extrapolate_velocities(FluidSim *sim)
     const int nxp = nx + 1;
 
     /* 2 passes of neighbor extrapolation into air around free surface */
+    const int g_threads = fluid_omp_threads(4);
     for (int pass = 0; pass < 2; pass++) {
-        #pragma omp parallel for schedule(static) num_threads(8) if (nx * ny >= 65536)
+        #pragma omp parallel for schedule(static) num_threads(g_threads) if (nx * ny >= 65536)
         for (int j = 1; j < ny - 1; j++) {
             for (int i = 1; i < nx; i++) {
                 const int idx = j * nxp + i;
@@ -615,7 +616,7 @@ static void extrapolate_velocities(FluidSim *sim)
             if (sim->u_valid[i] == 2) sim->u_valid[i] = 1;
         }
 
-        #pragma omp parallel for schedule(static) num_threads(8) if (nx * ny >= 65536)
+        #pragma omp parallel for schedule(static) num_threads(g_threads) if (nx * ny >= 65536)
         for (int j = 1; j < ny; j++) {
             for (int i = 1; i < nx - 1; i++) {
                 const int idx = j * nx + i;
@@ -773,29 +774,19 @@ static void p2g_scatter_particle(FluidSim *sim, int p, int nx, int ny, int nxp)
     }
 }
 
-static void relax_particle_density(FluidSim *sim)
+static inline void relax_particle_density_one(const FluidSim *sim, int nx, int ny,
+                                              float *px, float *py, float *vx, float *vy)
 {
-    const int nx = sim->nx;
-    const int ny = sim->ny;
-    const int n_p = sim->num_particles;
+    const int ci = clampi_val((int)(*px), 1, nx - 2);
+    const int cj = clampi_val((int)(*py), 1, ny - 2);
+    const int idx = cj * nx + ci;
     const float *dens = sim->density;
-
-    #pragma omp parallel for schedule(static) num_threads(8) if (n_p >= 18000)
-    for (int p = 0; p < n_p; p++) {
-        float px = sim->px[p];
-        float py = sim->py[p];
-        const int ci = clampi_val((int)px, 1, nx - 2);
-        const int cj = clampi_val((int)py, 1, ny - 2);
-        const int idx = cj * nx + ci;
-        if (dens[idx] > 1.05f) {
-            const float gx = dens[idx + 1] - dens[idx - 1];
-            const float gy = dens[idx + nx] - dens[idx - nx];
-            px -= clampf_val(gx * 0.045f, -0.18f, 0.18f);
-            py -= clampf_val(gy * 0.045f, -0.18f, 0.18f);
-            resolve_particle_solid_sdf(sim, &px, &py, &sim->vx[p], &sim->vy[p]);
-            sim->px[p] = px;
-            sim->py[p] = py;
-        }
+    if (dens[idx] > 1.05f) {
+        const float gx = dens[idx + 1] - dens[idx - 1];
+        const float gy = dens[idx + nx] - dens[idx - nx];
+        *px -= clampf_val(gx * 0.045f, -0.18f, 0.18f);
+        *py -= clampf_val(gy * 0.045f, -0.18f, 0.18f);
+        resolve_particle_solid_sdf(sim, px, py, vx, vy);
     }
 }
 
@@ -857,6 +848,9 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     memset(sim->density, 0, (size_t)n_cells * sizeof(float));
 
     /* 3. APIC Quadratic B-Spline P2G Transfer (Lock-free Red-Black Strip Parallel on High+ tiers) */
+    const int p_threads = fluid_omp_threads(6);
+    const int g_threads = fluid_omp_threads(4);
+
     if (n_p >= 18000 && ny >= 128) {
         int counts[FLUID_P2G_STRIPS];
         memset(counts, 0, sizeof(counts));
@@ -884,15 +878,18 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
             sim->strip_indices[sim->strip_cursor[s]++] = p;
         }
 
-        /* Two conflict-free passes: even strips (0,2,..,14) then odd strips (1,3,..,15) */
-        for (int parity = 0; parity < 2; parity++) {
-            #pragma omp parallel for schedule(dynamic, 1) num_threads(8)
-            for (int k = 0; k < FLUID_P2G_STRIPS / 2; k++) {
-                const int s = k * 2 + parity;
-                const int beg = sim->strip_offset[s];
-                const int end = sim->strip_offset[s + 1];
-                for (int idx = beg; idx < end; idx++) {
-                    p2g_scatter_particle(sim, sim->strip_indices[idx], nx, ny, nxp);
+        /* Single parallel team: even strips (0,2,..,14), barrier, then odd strips (1,3,..,15) */
+        #pragma omp parallel num_threads(p_threads)
+        {
+            for (int parity = 0; parity < 2; parity++) {
+                #pragma omp for schedule(dynamic, 1)
+                for (int k = 0; k < FLUID_P2G_STRIPS / 2; k++) {
+                    const int s = k * 2 + parity;
+                    const int beg = sim->strip_offset[s];
+                    const int end = sim->strip_offset[s + 1];
+                    for (int idx = beg; idx < end; idx++) {
+                        p2g_scatter_particle(sim, sim->strip_indices[idx], nx, ny, nxp);
+                    }
                 }
             }
         }
@@ -911,39 +908,42 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     const float gx = sim->gravity_tilt_x * g_mag;
     const float gy = sim->gravity_tilt_y * g_mag;
 
-    #pragma omp parallel for schedule(static) num_threads(8) if (n_u >= 65536)
-    for (int i = 0; i < n_u; i++) {
-        if (sim->u_theta[i] <= 1e-4f) {
-            sim->u[i] = 0.0f;
-            sim->u_valid[i] = 0;
-        } else if (sim->u_w[i] > 1e-6f) {
-            sim->u[i] = sim->u[i] / sim->u_w[i] + gx * dt;
-            sim->u_valid[i] = 1;
+    #pragma omp parallel num_threads(g_threads) if (n_cells >= 65536)
+    {
+        #pragma omp for schedule(static) nowait
+        for (int i = 0; i < n_u; i++) {
+            if (sim->u_theta[i] <= 1e-4f) {
+                sim->u[i] = 0.0f;
+                sim->u_valid[i] = 0;
+            } else if (sim->u_w[i] > 1e-6f) {
+                sim->u[i] = sim->u[i] / sim->u_w[i] + gx * dt;
+                sim->u_valid[i] = 1;
+            }
         }
-    }
 
-    #pragma omp parallel for schedule(static) num_threads(8) if (n_v >= 65536)
-    for (int i = 0; i < n_v; i++) {
-        if (sim->v_theta[i] <= 1e-4f) {
-            sim->v[i] = 0.0f;
-            sim->v_valid[i] = 0;
-        } else if (sim->v_w[i] > 1e-6f) {
-            sim->v[i] = sim->v[i] / sim->v_w[i] + gy * dt;
-            sim->v_valid[i] = 1;
+        #pragma omp for schedule(static) nowait
+        for (int i = 0; i < n_v; i++) {
+            if (sim->v_theta[i] <= 1e-4f) {
+                sim->v[i] = 0.0f;
+                sim->v_valid[i] = 0;
+            } else if (sim->v_w[i] > 1e-6f) {
+                sim->v[i] = sim->v[i] / sim->v_w[i] + gy * dt;
+                sim->v_valid[i] = 1;
+            }
         }
-    }
 
-    #pragma omp parallel for schedule(static) num_threads(8) if (n_cells >= 65536)
-    for (int i = 0; i < n_cells; i++) {
-        if (sim->solid_sdf[i] <= 0.0f) {
-            sim->cell_type[i] = FLUID_CELL_SOLID;
-            sim->liquid_phi[i] = 1.0f;
-        } else if (sim->density[i] > 0.05f) {
-            sim->cell_type[i] = FLUID_CELL_FLUID;
-            sim->liquid_phi[i] = clampf_val(0.35f - sim->density[i], -1.0f, -0.05f);
-        } else {
-            sim->cell_type[i] = FLUID_CELL_AIR;
-            sim->liquid_phi[i] = 0.65f;
+        #pragma omp for schedule(static) nowait
+        for (int i = 0; i < n_cells; i++) {
+            if (sim->solid_sdf[i] <= 0.0f) {
+                sim->cell_type[i] = FLUID_CELL_SOLID;
+                sim->liquid_phi[i] = 1.0f;
+            } else if (sim->density[i] > 0.05f) {
+                sim->cell_type[i] = FLUID_CELL_FLUID;
+                sim->liquid_phi[i] = clampf_val(0.35f - sim->density[i], -1.0f, -0.05f);
+            } else {
+                sim->cell_type[i] = FLUID_CELL_AIR;
+                sim->liquid_phi[i] = 0.65f;
+            }
         }
     }
 
@@ -951,61 +951,64 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     fluid_mg_solve_pressure(sim, dt);
 
     /* 6. Apply Pressure Gradient Projection (with Ghost-Fluid free-surface scaling) */
-    #pragma omp parallel for schedule(static) num_threads(8) if (n_cells >= 65536)
-    for (int j = 0; j < ny; j++) {
-        const int u_row = j * nxp;
-        const int c_row = j * nx;
-        for (int i = 1; i < nx; i++) {
-            const int uidx = u_row + i;
-            if (sim->u_theta[uidx] <= 1e-4f) {
-                sim->u[uidx] = 0.0f;
-                continue;
-            }
-            const int lidx = c_row + (i - 1);
-            const int ridx = c_row + i;
-            const uint8_t lt = sim->cell_type[lidx];
-            const uint8_t rt = sim->cell_type[ridx];
-            if (lt == FLUID_CELL_FLUID && rt == FLUID_CELL_FLUID) {
-                sim->u[uidx] -= dt * (sim->pressure[ridx] - sim->pressure[lidx]);
-                sim->u_valid[uidx] = 1;
-            } else if (lt == FLUID_CELL_FLUID && rt == FLUID_CELL_AIR) {
-                const float th = clampf_val(-sim->liquid_phi[lidx] / fmaxf(sim->liquid_phi[ridx] - sim->liquid_phi[lidx], 1e-3f), 0.15f, 1.0f);
-                sim->u[uidx] += dt * (sim->pressure[lidx] / th);
-                sim->u_valid[uidx] = 1;
-            } else if (lt == FLUID_CELL_AIR && rt == FLUID_CELL_FLUID) {
-                const float th = clampf_val(-sim->liquid_phi[ridx] / fmaxf(sim->liquid_phi[lidx] - sim->liquid_phi[ridx], 1e-3f), 0.15f, 1.0f);
-                sim->u[uidx] -= dt * (sim->pressure[ridx] / th);
-                sim->u_valid[uidx] = 1;
+    #pragma omp parallel num_threads(g_threads) if (n_cells >= 65536)
+    {
+        #pragma omp for schedule(static) nowait
+        for (int j = 0; j < ny; j++) {
+            const int u_row = j * nxp;
+            const int c_row = j * nx;
+            for (int i = 1; i < nx; i++) {
+                const int uidx = u_row + i;
+                if (sim->u_theta[uidx] <= 1e-4f) {
+                    sim->u[uidx] = 0.0f;
+                    continue;
+                }
+                const int lidx = c_row + (i - 1);
+                const int ridx = c_row + i;
+                const uint8_t lt = sim->cell_type[lidx];
+                const uint8_t rt = sim->cell_type[ridx];
+                if (lt == FLUID_CELL_FLUID && rt == FLUID_CELL_FLUID) {
+                    sim->u[uidx] -= dt * (sim->pressure[ridx] - sim->pressure[lidx]);
+                    sim->u_valid[uidx] = 1;
+                } else if (lt == FLUID_CELL_FLUID && rt == FLUID_CELL_AIR) {
+                    const float th = clampf_val(-sim->liquid_phi[lidx] / fmaxf(sim->liquid_phi[ridx] - sim->liquid_phi[lidx], 1e-3f), 0.15f, 1.0f);
+                    sim->u[uidx] += dt * (sim->pressure[lidx] / th);
+                    sim->u_valid[uidx] = 1;
+                } else if (lt == FLUID_CELL_AIR && rt == FLUID_CELL_FLUID) {
+                    const float th = clampf_val(-sim->liquid_phi[ridx] / fmaxf(sim->liquid_phi[lidx] - sim->liquid_phi[ridx], 1e-3f), 0.15f, 1.0f);
+                    sim->u[uidx] -= dt * (sim->pressure[ridx] / th);
+                    sim->u_valid[uidx] = 1;
+                }
             }
         }
-    }
 
-    #pragma omp parallel for schedule(static) num_threads(8) if (n_cells >= 65536)
-    for (int j = 1; j < ny; j++) {
-        const int v_row = j * nx;
-        const int t_row = (j - 1) * nx;
-        const int b_row = j * nx;
-        for (int i = 0; i < nx; i++) {
-            const int vidx = v_row + i;
-            if (sim->v_theta[vidx] <= 1e-4f) {
-                sim->v[vidx] = 0.0f;
-                continue;
-            }
-            const int tidx = t_row + i;
-            const int bidx = b_row + i;
-            const uint8_t tt = sim->cell_type[tidx];
-            const uint8_t bt = sim->cell_type[bidx];
-            if (tt == FLUID_CELL_FLUID && bt == FLUID_CELL_FLUID) {
-                sim->v[vidx] -= dt * (sim->pressure[bidx] - sim->pressure[tidx]);
-                sim->v_valid[vidx] = 1;
-            } else if (tt == FLUID_CELL_FLUID && bt == FLUID_CELL_AIR) {
-                const float th = clampf_val(-sim->liquid_phi[tidx] / fmaxf(sim->liquid_phi[bidx] - sim->liquid_phi[tidx], 1e-3f), 0.15f, 1.0f);
-                sim->v[vidx] += dt * (sim->pressure[tidx] / th);
-                sim->v_valid[vidx] = 1;
-            } else if (tt == FLUID_CELL_AIR && bt == FLUID_CELL_FLUID) {
-                const float th = clampf_val(-sim->liquid_phi[bidx] / fmaxf(sim->liquid_phi[tidx] - sim->liquid_phi[bidx], 1e-3f), 0.15f, 1.0f);
-                sim->v[vidx] -= dt * (sim->pressure[bidx] / th);
-                sim->v_valid[vidx] = 1;
+        #pragma omp for schedule(static) nowait
+        for (int j = 1; j < ny; j++) {
+            const int v_row = j * nx;
+            const int t_row = (j - 1) * nx;
+            const int b_row = j * nx;
+            for (int i = 0; i < nx; i++) {
+                const int vidx = v_row + i;
+                if (sim->v_theta[vidx] <= 1e-4f) {
+                    sim->v[vidx] = 0.0f;
+                    continue;
+                }
+                const int tidx = t_row + i;
+                const int bidx = b_row + i;
+                const uint8_t tt = sim->cell_type[tidx];
+                const uint8_t bt = sim->cell_type[bidx];
+                if (tt == FLUID_CELL_FLUID && bt == FLUID_CELL_FLUID) {
+                    sim->v[vidx] -= dt * (sim->pressure[bidx] - sim->pressure[tidx]);
+                    sim->v_valid[vidx] = 1;
+                } else if (tt == FLUID_CELL_FLUID && bt == FLUID_CELL_AIR) {
+                    const float th = clampf_val(-sim->liquid_phi[tidx] / fmaxf(sim->liquid_phi[bidx] - sim->liquid_phi[tidx], 1e-3f), 0.15f, 1.0f);
+                    sim->v[vidx] += dt * (sim->pressure[tidx] / th);
+                    sim->v_valid[vidx] = 1;
+                } else if (tt == FLUID_CELL_AIR && bt == FLUID_CELL_FLUID) {
+                    const float th = clampf_val(-sim->liquid_phi[bidx] / fmaxf(sim->liquid_phi[tidx] - sim->liquid_phi[bidx], 1e-3f), 0.15f, 1.0f);
+                    sim->v[vidx] -= dt * (sim->pressure[bidx] / th);
+                    sim->v_valid[vidx] = 1;
+                }
             }
         }
     }
@@ -1013,7 +1016,7 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     /* 7. Extrapolate face velocities across free surface + compute vorticity diagnostic */
     extrapolate_velocities(sim);
 
-    #pragma omp parallel for schedule(static) num_threads(8) if (n_cells >= 65536)
+    #pragma omp parallel for schedule(static) num_threads(g_threads) if (n_cells >= 65536)
     for (int j = 1; j < ny - 1; j++) {
         for (int i = 1; i < nx - 1; i++) {
             const int idx = j * nx + i;
@@ -1033,11 +1036,11 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
         }
     }
 
-    /* 8. APIC Quadratic B-Spline G2P Transfer + Advection + Smooth SDF Collision */
+    /* 8. Fused APIC G2P Transfer + Advection + SDF Collision + Density Relaxation */
     const float visc_damp = fmaxf(0.5f, 1.0f - ((float)settings->sim_viscosity * 0.04f) * dt);
     const float max_speed = (float)nx * 1.15f;
 
-    #pragma omp parallel for schedule(static) num_threads(8) if (n_p >= 18000)
+    #pragma omp parallel for schedule(static) num_threads(p_threads) if (n_p >= 18000)
     for (int p = 0; p < n_p; p++) {
         float px = sim->px[p];
         float py = sim->py[p];
@@ -1126,6 +1129,7 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
         py += new_vy * dt;
 
         resolve_particle_solid_sdf(sim, &px, &py, &new_vx, &new_vy);
+        relax_particle_density_one(sim, nx, ny, &px, &py, &new_vx, &new_vy);
 
         sim->px[p] = px;
         sim->py[p] = py;
@@ -1136,9 +1140,6 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
         sim->c10[p] = nc10 * visc_damp;
         sim->c11[p] = nc11 * visc_damp;
     }
-
-    /* 9. Cache-local grid density-gradient relaxation to keep calm pools even */
-    relax_particle_density(sim);
 
     sim->last_step_ms = now_ms() - t0;
 }
