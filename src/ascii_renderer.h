@@ -2,13 +2,17 @@
 #define ASCIIUI_RENDERER_H
 
 #include "ascii_grid.h"
+#include "config.h"
+#include "fluid_sim.h"
 #include "raylib.h"
+#include "theme.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
 /* 2 passes/frame (canvas + UI) x 3 frames in flight */
-#define ASCII_RENDERER_TEX_SLOTS 6
+#define ASCII_RENDERER_TEX_SLOTS   6
+#define ASCII_RENDERER_FLUID_SLOTS 3
 
 typedef struct {
     Font font;
@@ -16,6 +20,7 @@ typedef struct {
     float glyph_aspect;
 
     bool gpu_ready;
+    bool fluid_gpu_ready;
     int tex_cap_cols;
     int tex_cap_rows;
     int tex_slot;
@@ -46,6 +51,64 @@ typedef struct {
     int loc_shadow_px;
     int loc_shadow_color;
 
+    /* Tier 3: GPU Fluid-to-ASCII pipeline (raw sim upload + 16-bit EMA FBO + fluid shader) */
+    Shader fluid_ema_shader;
+    Shader fluid_draw_shader;
+    Texture2D tex_fluid_raw[ASCII_RENDERER_FLUID_SLOTS];
+    int fluid_raw_w;
+    int fluid_raw_h;
+    int fluid_raw_slot;
+    uint8_t *buf_fluid_raw;
+    int buf_fluid_cap;
+
+    RenderTexture2D fluid_ema_rt[2];
+    int ema_cap_cols;
+    int ema_cap_rows;
+    int ema_prev_cols;
+    int ema_prev_rows;
+    int ema_slot;
+    bool ema_valid;
+
+    /* fluid_ema.frag uniform locations */
+    int ema_loc_tex_raw;
+    int ema_loc_tex_prev;
+    int ema_loc_grid_size;
+    int ema_loc_prev_grid_size;
+    int ema_loc_sim_size;
+    int ema_loc_alpha;
+    int ema_loc_has_prev;
+    int ema_loc_resized;
+    int ema_loc_viz_mode;
+
+    /* fluid_draw.frag uniform locations */
+    int fdraw_loc_tex_raw;
+    int fdraw_loc_tex_ema;
+    int fdraw_loc_tex_overlay_meta;
+    int fdraw_loc_grid_origin;
+    int fdraw_loc_cell_size;
+    int fdraw_loc_grid_size;
+    int fdraw_loc_tex_size;
+    int fdraw_loc_screen_size;
+    int fdraw_loc_render_size;
+    int fdraw_loc_atlas_grid;
+    int fdraw_loc_tile_size;
+    int fdraw_loc_viz_mode;
+    int fdraw_loc_palette_mode;
+    int fdraw_loc_gravity_dir;
+    int fdraw_loc_braille_base;
+    int fdraw_loc_palette_count;
+    int fdraw_loc_palette_tiles;
+    int fdraw_loc_extra_tiles;
+    int fdraw_loc_dot_tile;
+    int fdraw_loc_grid_bg;
+    int fdraw_loc_dot_color;
+    int fdraw_loc_water_deep;
+    int fdraw_loc_water_mid;
+    int fdraw_loc_water_crest;
+    int fdraw_loc_water_foam;
+    int fdraw_loc_accent;
+    int fdraw_loc_text_muted;
+
     uint8_t *buf_fg;
     uint8_t *buf_bg;
     uint8_t *buf_meta;
@@ -61,6 +124,18 @@ typedef struct {
 
 bool ascii_renderer_init(AsciiRenderer *renderer);
 void ascii_renderer_free(AsciiRenderer *renderer);
+void ascii_renderer_reset_fluid_ema(AsciiRenderer *renderer);
+
+/* Upload raw sim field and update GPU 16-bit temporal EMA FBO (call BEFORE BeginDrawing) */
+void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidSim *sim,
+                                  int grid_cols, int grid_rows,
+                                  const AppSettings *settings, float dt);
+
+/* Render GPU Fluid-to-ASCII pass + sparse overlay canvas grid (call INSIDE BeginDrawing) */
+void ascii_renderer_draw_fluid_canvas(AsciiRenderer *renderer, const AsciiGrid *overlay_grid,
+                                      const AppSettings *settings, const ThemePalette *palette,
+                                      const GlyphSet *glyphs, Color grid_bg, float dot_opacity,
+                                      float font_size, int shadow_px, Color shadow_color);
 
 void ascii_renderer_draw(AsciiRenderer *renderer, const AsciiGrid *grid,
                          float font_size, int shadow_px, Color shadow_color);

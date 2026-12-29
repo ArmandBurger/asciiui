@@ -107,6 +107,7 @@ typedef struct {
     /* Runtime control & diagnostics */
     bool logo_obstacle_enabled;
     bool solid_dirty;
+    bool has_user_walls;
     float gravity_tilt_x;  /* [-1..1] */
     float gravity_tilt_y;  /* [-1..1] */
     float grav_point_x;    /* Controllable gravity point X in sim grid coords */

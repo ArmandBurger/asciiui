@@ -1,4 +1,5 @@
-# Embeds a GLSL shader file into a C header as a static string constant.
+# Embeds a GLSL shader file into a C header as a static null-terminated char array
+# (avoids ISO C99 4095-char -Woverlength-strings limit on GCC/Clang/MSVC).
 # Usage:
 #   cmake -DINPUT_FILE=<path> -DOUTPUT_FILE=<path> -DSYMBOL_NAME=<name> -P cmake/embed_shader.cmake
 
@@ -6,15 +7,11 @@ if(NOT DEFINED INPUT_FILE OR NOT DEFINED OUTPUT_FILE OR NOT DEFINED SYMBOL_NAME)
     message(FATAL_ERROR "embed_shader.cmake requires INPUT_FILE, OUTPUT_FILE, and SYMBOL_NAME")
 endif()
 
-file(READ "${INPUT_FILE}" SHADER_RAW)
-
-# Normalize CRLF to LF for deterministic cross-platform builds
-string(REPLACE "\r\n" "\n" SHADER_RAW "${SHADER_RAW}")
-
-# Split into lines and emit escaped C string literals
-string(REPLACE "\\" "\\\\" SHADER_ESC "${SHADER_RAW}")
-string(REPLACE "\"" "\\\"" SHADER_ESC "${SHADER_ESC}")
-string(REPLACE "\n" "\\n\"\n    \"" SHADER_ESC "${SHADER_ESC}")
+file(READ "${INPUT_FILE}" SHADER_HEX HEX)
+# Strip CR (0x0d) bytes on byte boundaries for deterministic LF line endings
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," SHADER_BYTES "${SHADER_HEX}")
+string(REPLACE "0x0d," "" SHADER_BYTES "${SHADER_BYTES}")
+string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){16})" "    \\1\n" SHADER_LINES "${SHADER_BYTES}")
 
 get_filename_component(OUT_DIR "${OUTPUT_FILE}" DIRECTORY)
 file(MAKE_DIRECTORY "${OUT_DIR}")
@@ -24,8 +21,9 @@ set(GENERATED_HEADER
 #ifndef ASCIIUI_EMBED_${SYMBOL_NAME}_H
 #define ASCIIUI_EMBED_${SYMBOL_NAME}_H
 
-static const char ${SYMBOL_NAME}[] =
-    \"${SHADER_ESC}\";
+static const char ${SYMBOL_NAME}[] = {
+${SHADER_LINES}    0x00
+};
 
 #endif /* ASCIIUI_EMBED_${SYMBOL_NAME}_H */
 ")

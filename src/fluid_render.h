@@ -44,7 +44,15 @@ typedef struct {
     bool at_limit;
 } FluidCursorPreview;
 
-/* Projects the decoupled MAC-APIC fluid state, walls, physics letters & flow nodes onto canvas_grid */
+/* Packs raw MAC-APIC fluid fields (density, velocity/vorticity, foam/pressure) into an snx*sny RGBA8 GPU texture */
+void fluid_render_pack_gpu_field(const FluidSim *sim, const AppSettings *settings, uint8_t *out_rgba);
+
+/* Draws only sparse overlays (user walls, nozzles, flow nodes, rigid letters, gravity well, cursor ghost) */
+void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
+                                   const AppSettings *settings, const ThemePalette *palette,
+                                   const GlyphSet *glyphs, const FluidCursorPreview *preview);
+
+/* Full CPU fallback: projects the decoupled MAC-APIC fluid state, walls, physics letters & flow nodes onto canvas_grid */
 void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidSim *sim,
                           const AppSettings *settings, const ThemePalette *palette,
                           const GlyphSet *glyphs, const FluidCursorPreview *preview, float dt);

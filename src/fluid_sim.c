@@ -396,6 +396,7 @@ void fluid_sim_clear_user_walls(FluidSim *sim)
     for (int i = 0; i < n; i++) {
         sim->user_wall_sdf[i] = 1000.0f;
     }
+    sim->has_user_walls = false;
     sim->solid_dirty = true;
 }
 
@@ -832,6 +833,7 @@ void fluid_sim_paint_wall(FluidSim *sim, float gx, float gy, float radius, bool 
             }
         }
     }
+    if (!erase) sim->has_user_walls = true;
     sim->solid_dirty = true;
 }
 

@@ -63,6 +63,10 @@ endif()
 set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(ASCII_GRID_SHADER_SRC "${CMAKE_SOURCE_DIR}/shaders/ascii_grid.frag")
 set(ASCII_GRID_SHADER_HDR "${GENERATED_DIR}/ascii_grid_shader.h")
+set(FLUID_EMA_SHADER_SRC "${CMAKE_SOURCE_DIR}/shaders/fluid_ema.frag")
+set(FLUID_EMA_SHADER_HDR "${GENERATED_DIR}/fluid_ema_shader.h")
+set(FLUID_DRAW_SHADER_SRC "${CMAKE_SOURCE_DIR}/shaders/fluid_draw.frag")
+set(FLUID_DRAW_SHADER_HDR "${GENERATED_DIR}/fluid_draw_shader.h")
 
 add_custom_command(
     OUTPUT "${ASCII_GRID_SHADER_HDR}"
@@ -73,6 +77,30 @@ add_custom_command(
         -P "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
     DEPENDS "${ASCII_GRID_SHADER_SRC}" "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
     COMMENT "Embedding shader: shaders/ascii_grid.frag"
+    VERBATIM
+)
+
+add_custom_command(
+    OUTPUT "${FLUID_EMA_SHADER_HDR}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DINPUT_FILE=${FLUID_EMA_SHADER_SRC}"
+        "-DOUTPUT_FILE=${FLUID_EMA_SHADER_HDR}"
+        "-DSYMBOL_NAME=k_fluid_ema_frag_src"
+        -P "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
+    DEPENDS "${FLUID_EMA_SHADER_SRC}" "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
+    COMMENT "Embedding shader: shaders/fluid_ema.frag"
+    VERBATIM
+)
+
+add_custom_command(
+    OUTPUT "${FLUID_DRAW_SHADER_HDR}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DINPUT_FILE=${FLUID_DRAW_SHADER_SRC}"
+        "-DOUTPUT_FILE=${FLUID_DRAW_SHADER_HDR}"
+        "-DSYMBOL_NAME=k_fluid_draw_frag_src"
+        -P "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
+    DEPENDS "${FLUID_DRAW_SHADER_SRC}" "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
+    COMMENT "Embedding shader: shaders/fluid_draw.frag"
     VERBATIM
 )
 
@@ -98,6 +126,8 @@ add_executable(asciiui
     src/menu_ui.c
     ${ASCIIUI_PLATFORM_SRC}
     "${ASCII_GRID_SHADER_HDR}"
+    "${FLUID_EMA_SHADER_HDR}"
+    "${FLUID_DRAW_SHADER_HDR}"
 )
 
 target_include_directories(asciiui PRIVATE "${GENERATED_DIR}")

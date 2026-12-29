@@ -53,6 +53,7 @@ static void reconfigure_sim(App *app)
     fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
     fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
     fluid_render_reset_smoothing(&app->fluid_render);
+    ascii_renderer_reset_fluid_ema(&app->renderer);
 }
 
 static void update_viewport_and_grid(App *app, float dt, double time_sec)
@@ -119,6 +120,7 @@ static void process_requests(App *app)
         fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
         fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
         fluid_render_reset_smoothing(&app->fluid_render);
+        ascii_renderer_reset_fluid_ema(&app->renderer);
         app->menu.request_sim_preset_reload = false;
         app->hud.request_preset_reload = false;
     }
@@ -137,6 +139,7 @@ static void process_requests(App *app)
         if (logo_toggled) {
             fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
             fluid_render_reset_smoothing(&app->fluid_render);
+            ascii_renderer_reset_fluid_ema(&app->renderer);
         }
         save_settings(&app->settings);
         app->menu.settings_dirty = false;
@@ -162,15 +165,25 @@ static void compose_and_render(App *app, float dt, double time_sec)
                               palette->scrim_bg, palette->shadow,
                               &clear_color, &grid_bg, &dot_opacity);
 
-    /* Pass 1: Scaled simulation & backdrop canvas grid */
-    ascii_grid_clear(&app->canvas_grid, grid_bg);
-
-    if (dot_opacity > 0.01f) {
-        ascii_art_draw_backdrop_dots(&app->canvas_grid, &app->settings, palette, dot_opacity);
+    /* Pass 1: Scaled simulation & sparse canvas overlays */
+    if (app->renderer.fluid_gpu_ready) {
+        /* GPU fluid path: pack raw field & update 16-bit EMA FBO before BeginDrawing() */
+        ascii_renderer_prepare_fluid(&app->renderer, &app->sim,
+                                     app->canvas_grid.cols, app->canvas_grid.rows,
+                                     &app->settings, dt);
     }
-
-    fluid_render_to_grid(&app->fluid_render, &app->canvas_grid, &app->sim,
-                         &app->settings, palette, glyphs, &app->hud.preview, dt);
+    if (app->renderer.fluid_gpu_ready) {
+        ascii_grid_clear(&app->canvas_grid, BLANK);
+        fluid_render_overlays_to_grid(&app->canvas_grid, &app->sim,
+                                      &app->settings, palette, glyphs, &app->hud.preview);
+    } else {
+        ascii_grid_clear(&app->canvas_grid, grid_bg);
+        if (dot_opacity > 0.01f) {
+            ascii_art_draw_backdrop_dots(&app->canvas_grid, &app->settings, palette, dot_opacity);
+        }
+        fluid_render_to_grid(&app->fluid_render, &app->canvas_grid, &app->sim,
+                             &app->settings, palette, glyphs, &app->hud.preview, dt);
+    }
 
     /* Pass 2: Static-size UI layer (hero wordmark, HUD toolbar, floating menu) */
     ascii_grid_clear(&app->ui_grid, BLANK);
@@ -189,8 +202,15 @@ static void compose_and_render(App *app, float dt, double time_sec)
     const int shadow_px = shadow_depth_pixels(app->settings.shadow_depth);
     BeginDrawing();
     ClearBackground(clear_color);
-    ascii_renderer_draw(&app->renderer, &app->canvas_grid, app->display_cell_scale,
-                        shadow_px, palette->shadow);
+    if (app->renderer.fluid_gpu_ready) {
+        ascii_renderer_draw_fluid_canvas(&app->renderer, &app->canvas_grid,
+                                         &app->settings, palette, glyphs,
+                                         grid_bg, dot_opacity,
+                                         app->display_cell_scale, shadow_px, palette->shadow);
+    } else {
+        ascii_renderer_draw(&app->renderer, &app->canvas_grid, app->display_cell_scale,
+                            shadow_px, palette->shadow);
+    }
     ascii_renderer_draw(&app->renderer, &app->ui_grid, app->ui_cell_scale,
                         shadow_px, palette->shadow);
     app->last_rend_ms = (GetTime() - rend_t0) * 1000.0;

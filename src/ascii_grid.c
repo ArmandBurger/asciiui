@@ -61,6 +61,10 @@ void ascii_grid_clear(AsciiGrid *grid, Color bg)
 {
     if (!grid || !grid->cells) return;
     const int total = grid->cols * grid->rows;
+    if (bg.a == 0 && bg.r == 0 && bg.g == 0 && bg.b == 0) {
+        memset(grid->cells, 0, (size_t)total * sizeof(AsciiCell));
+        return;
+    }
     for (int i = 0; i < total; i++) {
         grid->cells[i].codepoint = ' ';
         grid->cells[i].fg = BLANK;

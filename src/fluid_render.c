@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 static inline void bilinear_axis(float coord, int limit, int *out_i0, float *out_f)
 {
     const float s = coord - 0.5f;
@@ -195,7 +199,6 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
     const int snx = sim->nx;
     const int sny = sim->ny;
     const int snxp = snx + 1;
-    const float inv_cols = 1.0f / (float)cols;
     const float inv_rows = 1.0f / (float)rows;
     const float speed_scale = 1.0f / fmaxf(14.0f, (float)snx * 0.26f);
 
@@ -218,7 +221,6 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
     float *restrict smooth_d = state->smooth_dens;
     float *restrict smooth_s = state->smooth_speed;
 
-    const float step_x = (float)snx * inv_cols;
     const float step_y = (float)sny * inv_rows;
 
     /* Pass 1: Spatial bilinear + 5-tap smooth filter & temporal EMA
@@ -475,7 +477,180 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
         }
     }
 
-    /* Draw ASCII spigot nozzle graphic for active preset emitters */
+    /* Draw sparse overlays (nozzles, flow nodes, rigid letters, gravity well, cursor ghost) */
+    fluid_render_overlays_to_grid(grid, sim, settings, palette, glyphs, preview);
+}
+
+static inline uint32_t pack_rgba_u32(int r, int g, int b, int a)
+{
+    return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | ((uint32_t)a << 24);
+}
+
+void fluid_render_pack_gpu_field(const FluidSim *sim, const AppSettings *settings, uint8_t *out_rgba)
+{
+    if (!sim || !settings || !out_rgba) return;
+
+    const int snx = sim->nx;
+    const int sny = sim->ny;
+    const int snxp = snx + 1;
+    const float *restrict s_dens = sim->density;
+    const float *restrict s_foam = sim->impact_foam;
+    uint32_t *restrict dst32 = (uint32_t *)out_rgba;
+
+    const float dens_to_u8 = 255.0f / 1.6f;
+
+    if (settings->sim_viz != SIM_VIZ_VORTICITY_PRESS) {
+        const float *restrict s_u = sim->u;
+        const float *restrict s_v = sim->v;
+        const float speed_scale = 1.0f / fmaxf(14.0f, (float)snx * 0.26f);
+        const float vel_to_u8 = 0.5f * 127.0f * speed_scale; /* includes 0.5f MAC face average */
+
+#if defined(__wasm_simd128__)
+        const v128_t v_eps = wasm_f32x4_splat(0.001f);
+        const v128_t v_feps = wasm_f32x4_splat(0.01f);
+        const v128_t v_zero = wasm_f32x4_splat(0.0f);
+        const v128_t v_one = wasm_f32x4_splat(1.0f);
+        const v128_t v_255 = wasm_f32x4_splat(255.0f);
+        const v128_t v_128 = wasm_f32x4_splat(128.0f);
+        const v128_t v_dscale = wasm_f32x4_splat(dens_to_u8);
+        const v128_t v_vscale = wasm_f32x4_splat(vel_to_u8);
+        const v128_t v_air = wasm_i32x4_splat(0x00808000);
+#endif
+
+        for (int j = 0; j < sny; j++) {
+            const int row = j * snx;
+            const int row_u = j * snxp;
+            const int row_v1 = row + snx;
+            int i = 0;
+
+#if defined(__wasm_simd128__)
+            for (; i <= snx - 4; i += 4) {
+                const v128_t d = wasm_v128_load(&s_dens[row + i]);
+                const v128_t f = s_foam ? wasm_v128_load(&s_foam[row + i]) : v_zero;
+                const v128_t wet = wasm_f32x4_gt(d, v_eps);
+                const v128_t active = wasm_v128_or(wet, wasm_f32x4_gt(f, v_feps));
+                if (!wasm_v128_any_true(active)) {
+                    wasm_v128_store(&dst32[row + i], v_air);
+                    continue;
+                }
+
+                const v128_t u0 = wasm_v128_load(&s_u[row_u + i]);
+                const v128_t u1 = wasm_v128_load(&s_u[row_u + i + 1]);
+                const v128_t v0 = wasm_v128_load(&s_v[row + i]);
+                const v128_t v1 = wasm_v128_load(&s_v[row_v1 + i]);
+
+                const v128_t vx = wasm_v128_and(wasm_f32x4_add(u0, u1), wet);
+                const v128_t vy = wasm_v128_and(wasm_f32x4_add(v0, v1), wet);
+
+                const v128_t rf = wasm_f32x4_pmin(wasm_f32x4_pmax(wasm_f32x4_mul(d, v_dscale), v_zero), v_255);
+                const v128_t gf = wasm_f32x4_pmin(wasm_f32x4_pmax(wasm_f32x4_add(v_128, wasm_f32x4_mul(vx, v_vscale)), v_one), v_255);
+                const v128_t bf = wasm_f32x4_pmin(wasm_f32x4_pmax(wasm_f32x4_add(v_128, wasm_f32x4_mul(vy, v_vscale)), v_one), v_255);
+                const v128_t af = wasm_f32x4_pmin(wasm_f32x4_pmax(wasm_f32x4_mul(f, v_255), v_zero), v_255);
+
+                const v128_t ri = wasm_i32x4_trunc_sat_f32x4(rf);
+                const v128_t gi = wasm_i32x4_shl(wasm_i32x4_trunc_sat_f32x4(gf), 8);
+                const v128_t bi = wasm_i32x4_shl(wasm_i32x4_trunc_sat_f32x4(bf), 16);
+                const v128_t ai = wasm_i32x4_shl(wasm_i32x4_trunc_sat_f32x4(af), 24);
+
+                const v128_t rgba = wasm_v128_or(wasm_v128_or(ri, gi), wasm_v128_or(bi, ai));
+                wasm_v128_store(&dst32[row + i], rgba);
+            }
+#endif
+            const float *restrict r_dens = s_dens + row;
+            const float *restrict r_foam = s_foam ? (s_foam + row) : NULL;
+            const float *restrict r_u0 = s_u + row_u;
+            const float *restrict r_u1 = r_u0 + 1;
+            const float *restrict r_v0 = s_v + row;
+            const float *restrict r_v1 = s_v + row_v1;
+            uint32_t *restrict r_dst = dst32 + row;
+
+            for (; i < snx; i++) {
+                const float d = r_dens[i];
+                const float f = r_foam ? r_foam[i] : 0.0f;
+                const float wet = (d > 0.001f) ? 1.0f : 0.0f;
+                const float ux = (r_u0[i] + r_u1[i]) * wet;
+                const float vy = (r_v0[i] + r_v1[i]) * wet;
+
+                float rf = d * dens_to_u8;
+                rf = (rf < 0.0f) ? 0.0f : ((rf > 255.0f) ? 255.0f : rf);
+                float gf = 128.0f + ux * vel_to_u8;
+                gf = (gf < 1.0f) ? 1.0f : ((gf > 255.0f) ? 255.0f : gf);
+                float bf = 128.0f + vy * vel_to_u8;
+                bf = (bf < 1.0f) ? 1.0f : ((bf > 255.0f) ? 255.0f : bf);
+                float af = f * 255.0f;
+                af = (af < 0.0f) ? 0.0f : ((af > 255.0f) ? 255.0f : af);
+
+                r_dst[i] = pack_rgba_u32((int)rf, (int)gf, (int)bf, (int)af);
+            }
+        }
+    } else {
+        const float *restrict s_vort = sim->vorticity;
+        const float *restrict s_press = sim->pressure;
+        const float vort_to_u8 = 127.0f * 0.08f;
+        const float press_to_u8 = 255.0f * 0.004f;
+        const int n_cells = snx * sny;
+
+        for (int idx = 0; idx < n_cells; idx++) {
+            const float d = s_dens[idx];
+            if (d <= 0.001f) {
+                dst32[idx] = 0x00008000u;
+                continue;
+            }
+            int r = (int)(d * dens_to_u8);
+            if (r < 0) r = 0; else if (r > 255) r = 255;
+
+            int g = (int)(128.0f + s_vort[idx] * vort_to_u8);
+            if (g < 1) g = 1; else if (g > 255) g = 255;
+
+            int b = (int)(fabsf(s_press[idx]) * press_to_u8);
+            if (b < 0) b = 0; else if (b > 255) b = 255;
+
+            dst32[idx] = pack_rgba_u32(r, g, b, 0);
+        }
+    }
+}
+
+void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
+                                   const AppSettings *settings, const ThemePalette *palette,
+                                   const GlyphSet *glyphs, const FluidCursorPreview *preview)
+{
+    if (!grid || !sim || !settings || !palette || !glyphs) return;
+
+    const bool use_unicode = (settings->charset == CHARSET_UNICODE);
+    const int cols = grid->cols;
+    const int rows = grid->rows;
+    const int snx = sim->nx;
+    const int sny = sim->ny;
+    const float step_x = (float)snx / (float)cols;
+    const float step_y = (float)sny / (float)rows;
+
+    /* 1. Sculpted user walls (only scanned when user has actually painted walls) */
+    if (sim->has_user_walls && sim->user_wall_sdf) {
+        const float *restrict s_wall = sim->user_wall_sdf;
+        for (int r = 0; r < rows; r++) {
+            int j0 = (int)(((float)r + 0.5f) * step_y);
+            if (j0 < 0) j0 = 0;
+            if (j0 >= sny) j0 = sny - 1;
+            const int row_s = j0 * snx;
+            const int grow = r * cols;
+            for (int c = 0; c < cols; c++) {
+                int i0 = (int)(((float)c + 0.5f) * step_x);
+                if (i0 < 0) i0 = 0;
+                if (i0 >= snx) i0 = snx - 1;
+                const float user_wall = s_wall[row_s + i0];
+                if (user_wall <= 0.0f) {
+                    const bool edge = (user_wall > -1.0f);
+                    const int wcp = use_unicode
+                        ? (edge ? glyphs->shade_heavy : glyphs->block_full)
+                        : (edge ? '+' : '#');
+                    const Color wfg = edge ? palette->accent : palette->wall_fg;
+                    ascii_grid_set(grid, c, r, wcp, wfg, grid->cells[grow + c].bg, CELL_FLAG_RAISED);
+                }
+            }
+        }
+    }
+
+    /* 2. Draw ASCII spigot nozzle graphic for active preset emitters */
     if (settings->sim_spigot_flow > 0) {
         if (settings->sim_preset == SIM_PRESET_LOGO_WATERFALL) {
             const char *nozzle = use_unicode ? "╚═╦═╝" : "+===+";
