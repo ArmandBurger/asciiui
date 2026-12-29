@@ -14,8 +14,8 @@ static int clamp_int(int value, int min_val, int max_val)
 void settings_set_defaults(AppSettings *settings)
 {
     if (!settings) return;
-    settings->charset = CHARSET_ASCII;
-    settings->theme = THEME_KERNEL_BLUEPRINT;
+    settings->charset = CHARSET_UNICODE;
+    settings->theme = THEME_MONOCHROME_RAISED;
     settings->cell_scale = 22;
     settings->shadow_depth = SHADOW_RAISED;
 #ifdef PLATFORM_WEB

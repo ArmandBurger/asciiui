@@ -59,7 +59,11 @@ build-wasm: subset-web-font
 	cp build/wasm/asciiui.js dist/wasm/asciiui.js; \
 	cp build/wasm/asciiui.wasm dist/wasm/asciiui.wasm; \
 	if command -v wasm-opt >/dev/null 2>&1; then \
-		wasm-opt -Oz --all-features --strip-debug --strip-producers --converge \
+		wasm-opt -Oz \
+			--enable-bulk-memory --enable-nontrapping-float-to-int \
+			--enable-sign-ext --enable-mutable-globals \
+			--enable-multivalue --enable-reference-types \
+			--strip-debug --strip-producers --converge \
 			dist/wasm/asciiui.wasm -o dist/wasm/asciiui.wasm; \
 	fi; \
 	echo "=== WASM Bundle (dist/wasm/) ==="; \

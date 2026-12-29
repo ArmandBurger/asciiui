@@ -70,7 +70,6 @@ typedef struct {
 } ActionSpec;
 
 typedef struct {
-    const char *marquee;
     const char *footer;
     const char *heading;
     const char *badge;
@@ -142,7 +141,6 @@ static SubmenuLayout get_submenu_layout(MenuScreen screen)
 {
     SubmenuLayout layout;
     if (screen == MENU_SIMULATION) {
-        layout.marquee = "  ASCIIUI // FLUID ENGINE   MAC-APIC + MGPCG + CUT-CELLS ";
         layout.footer = "[UP/DN] MOVE  [L/R] ADJUST  [1-4] PRESET  [ESC] BACK";
         layout.heading = "FLUID SIMULATION PARAMETERS";
         layout.badge = "MAC-APIC";
@@ -152,7 +150,6 @@ static SubmenuLayout get_submenu_layout(MenuScreen screen)
         layout.action_count = (int)(sizeof(k_sim_actions) / sizeof(k_sim_actions[0]));
         layout.decode_seed_base = 9u;
     } else {
-        layout.marquee = "  ASCIIUI // SETTINGS   LIVE CONFIG   ASCIIUI // PARAMETERS ";
         layout.footer = "[UP/DN] MOVE  [L/R] ADJUST  [ESC] BACK  [TAB] CLOSE";
         layout.heading = "SYSTEM CONFIGURATION";
         layout.badge = platform_storage_label();
@@ -163,6 +160,43 @@ static SubmenuLayout get_submenu_layout(MenuScreen screen)
         layout.decode_seed_base = 5u;
     }
     return layout;
+}
+
+static void format_marquee_text(MenuScreen screen, const AppSettings *s,
+                                const ThemePalette *palette, char *out, size_t cap)
+{
+    if (screen == MENU_SIMULATION) {
+        snprintf(out, cap,
+                 " [%s] | VIZ:%s | PAL:%s | GRID:%s | GRAV:%s | FLOW:%d%% | VISC:%d%% | %s |",
+                 sim_preset_name(s->sim_preset),
+                 sim_viz_name(s->sim_viz),
+                 sim_palette_name(s->sim_palette),
+                 sim_quality_name(s->sim_quality),
+                 sim_gravity_name(s->sim_gravity),
+                 s->sim_spigot_flow,
+                 s->sim_viscosity,
+                 s->sim_paused ? "PAUSED" : "RUNNING");
+    } else if (screen == MENU_SETTINGS) {
+        snprintf(out, cap,
+                 " [%s] | CHAR:%s | CELL:%dPX | SHADOW:%s | BG:%s | OPACITY:%d%% | SIM:%s |",
+                 palette->name,
+                 charset_mode_name(s->charset),
+                 s->cell_scale,
+                 shadow_depth_name(s->shadow_depth),
+                 backdrop_mode_name(s->backdrop_mode),
+                 s->panel_opacity,
+                 sim_preset_name(s->sim_preset));
+    } else {
+        snprintf(out, cap,
+                 " [%s] | GRID:%s | PAL:%s | VIZ:%s | GRAV:%s | FLOW:%d%% | %s |",
+                 sim_preset_name(s->sim_preset),
+                 sim_quality_name(s->sim_quality),
+                 sim_palette_name(s->sim_palette),
+                 sim_viz_name(s->sim_viz),
+                 sim_gravity_name(s->sim_gravity),
+                 s->sim_spigot_flow,
+                 s->sim_paused ? "PAUSED" : "RUNNING");
+    }
 }
 
 static CellRect compute_panel_rect(const AsciiGrid *grid, MenuScreen screen)
@@ -701,7 +735,8 @@ static void draw_main_view(AsciiGrid *grid, CellRect pr, const MenuState *state,
                            const AppSettings *settings, const ThemePalette *palette,
                            const GlyphSet *g, double time_sec, Color panel_bg)
 {
-    const char *marquee = "  ASCIIUI // CONTROL   MAC-APIC 280HZ   KERNEL OVERLAY ";
+    char marquee[256];
+    format_marquee_text(MENU_MAIN, settings, palette, marquee, sizeof(marquee));
     const char *footer = (settings->charset == CHARSET_UNICODE)
         ? "[TAB/ESC] CLOSE  ──►  [UP/DN] MOVE  ──►  [ENTER] OPEN"
         : "[TAB/ESC] CLOSE  -->  [UP/DN] MOVE  -->  [ENTER] OPEN";
@@ -789,7 +824,9 @@ static void draw_submenu_view(AsciiGrid *grid, CellRect pr, MenuScreen screen, i
     const SubmenuRowSpec *vis[MAX_SUB_ROWS];
     const int row_count = collect_visible_rows(layout.rows, layout.row_count, vis, MAX_SUB_ROWS);
 
-    draw_panel_shell(grid, pr, layout.marquee, layout.footer, settings, palette, g, time_sec, panel_bg);
+    char marquee[256];
+    format_marquee_text(screen, settings, palette, marquee, sizeof(marquee));
+    draw_panel_shell(grid, pr, marquee, layout.footer, settings, palette, g, time_sec, panel_bg);
 
     const unsigned int seed = (unsigned int)(time_sec * 24.0);
     ascii_grid_set(grid, pr.x + 4, pr.y + 3, g->bullet, palette->accent, panel_bg, CELL_FLAG_NONE);
