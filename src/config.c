@@ -287,23 +287,23 @@ void sim_quality_dims(SimQuality quality, int *out_nx, int *out_ny, int *out_max
 {
     int nx = 192;
     int ny = 96;
-    int max_p = 44000;
+    int max_p = 22000;
     if (quality == SIM_QUALITY_LOW) {
         nx = 128;
         ny = 64;
-        max_p = 20000;
+        max_p = 10000;
     } else if (quality == SIM_QUALITY_HIGH) {
         nx = 256;
         ny = 128;
-        max_p = 76000;
+        max_p = 38000;
     } else if (quality == SIM_QUALITY_ULTRA) {
         nx = 384;
         ny = 192;
-        max_p = 160000;
+        max_p = 80000;
     } else if (quality == SIM_QUALITY_EXTREME) {
         nx = 512;
         ny = 256;
-        max_p = 260000;
+        max_p = 130000;
     }
     if (out_nx) *out_nx = nx;
     if (out_ny) *out_ny = ny;

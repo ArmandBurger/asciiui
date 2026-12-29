@@ -48,15 +48,11 @@ typedef struct {
     int num_particles;
     int recycle_cursor;
 
-    /* SoA APIC particles */
+    /* Compact SoA FLIP/PIC particles (16 bytes/particle: 2x smaller than APIC) */
     float *px;
     float *py;
     float *vx;
     float *vy;
-    float *c00;
-    float *c01;
-    float *c10;
-    float *c11;
 
     /* O(N) horizontal strip buckets for lock-free Red-Black parallel P2G */
     int *strip_indices;
@@ -65,11 +61,13 @@ typedef struct {
 
     /* Staggered MAC face arrays */
     float *u;        /* (nx + 1) * ny */
+    float *u_prev;   /* Pre-force velocity -> overwritten with FLIP delta (u - u_prev) */
     float *u_w;
     float *u_theta;  /* Variational open aperture [0..1] */
     uint8_t *u_valid;
 
     float *v;        /* nx * (ny + 1) */
+    float *v_prev;   /* Pre-force velocity -> overwritten with FLIP delta (v - v_prev) */
     float *v_w;
     float *v_theta;  /* Variational open aperture [0..1] */
     uint8_t *v_valid;
@@ -87,13 +85,20 @@ typedef struct {
     float *pressure;
     float *vorticity;
     float *impact_foam;
-    float *pcg_r;
-    float *pcg_z;
-    float *pcg_p;
-    float *pcg_ap;
     float *pcg_b0;
     uint8_t *cell_type;
     uint8_t *wall_adj;
+
+    /* 8x8 calm-water sleep tiles (skips P2G/G2P/SDF on settled hydrostatic regions) */
+    int tile_nx;
+    int tile_ny;
+    uint8_t *tile_sleep;
+    uint8_t *tile_calm_streak;
+    uint8_t *tile_awake_tmp;
+    int sleep_cooldown;
+    int mg_warmup_frames;
+    SimGravityDir last_grav_dir;
+    SimGravityMode last_grav_mode;
 
     /* Interactive physics letters & placeable flow nodes (strictly capped) */
     RigidLetterWorld letters;

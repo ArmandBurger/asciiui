@@ -719,7 +719,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
             fluid_sim_remove_flow_node_near(sim, gx, gy, (float)sim->ny * 0.07f);
         } else if (hud->active_tool == SIM_TOOL_POUR) {
             const float res_scale = (float)sim->nx / 192.0f;
-            const int count = (int)fmaxf(4.0f, 360.0f * res_scale * res_scale * dt);
+            const int count = (int)fmaxf(2.0f, 180.0f * res_scale * res_scale * dt);
             fluid_sim_emit_blob(sim, gx, gy, vx * 0.25f, vy * 0.25f + 16.0f * res_scale,
                                 2.4f * res_scale, count);
         }

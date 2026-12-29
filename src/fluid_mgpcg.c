@@ -44,79 +44,10 @@ void fluid_mg_free_level(MgLevel *lvl)
 }
 
 /* ============================================================================
- * Matrix-Free Geometric Multigrid Preconditioned Conjugate Gradient (MGPCG)
+ * Matrix-Free Warm-Started Geometric Multigrid Pressure Solver
  * with Galerkin Coarsening, Fused Residual-Restriction, Zero-Copy Level-0
- * Pointer Binding, and Projected Red-Black Gauss-Seidel (Wall LCP)
+ * Pointer Binding, and Fused Projected Red-Black Gauss-Seidel (Wall LCP)
  * ============================================================================ */
-
-static void mg_apply_operator(const MgLevel *lvl, const float *restrict x, float *restrict ax)
-{
-    const int nx = lvl->nx;
-    const int ny = lvl->ny;
-    const float *restrict a_diag = lvl->a_diag;
-    const float *restrict a_px = lvl->a_px;
-    const float *restrict a_py = lvl->a_py;
-    const uint8_t *restrict active = lvl->active;
-
-    /* Branchless interior: inactive cells have a_diag=a_px=a_py=0 and adjacent
-     * off-diagonals=0, so the 5-point stencil naturally yields exact 0.0f and
-     * auto-vectorizes across SIMD lanes without masking or bounds checks. */
-    const int n_threads = fluid_omp_threads(4);
-    (void)n_threads;
-    #pragma omp parallel for schedule(static) num_threads(n_threads) if (nx * ny >= 65536)
-    for (int j = 1; j < ny - 1; j++) {
-        const int row = j * nx;
-        for (int i = 1; i < nx - 1; i++) {
-            const int idx = row + i;
-            ax[idx] = a_diag[idx] * x[idx]
-                    + a_px[idx] * x[idx + 1]
-                    + a_px[idx - 1] * x[idx - 1]
-                    + a_py[idx] * x[idx + nx]
-                    + a_py[idx - nx] * x[idx - nx];
-        }
-    }
-
-    /* Thin 1-cell border (needed on coarse MG levels where border cells can be active) */
-    for (int i = 0; i < nx; i++) {
-        if (active[i]) {
-            float sum = a_diag[i] * x[i];
-            if (i + 1 < nx) sum += a_px[i] * x[i + 1];
-            if (i > 0)      sum += a_px[i - 1] * x[i - 1];
-            if (ny > 1)     sum += a_py[i] * x[i + nx];
-            ax[i] = sum;
-        } else {
-            ax[i] = 0.0f;
-        }
-        const int bi = (ny - 1) * nx + i;
-        if (active[bi]) {
-            float sum = a_diag[bi] * x[bi];
-            if (i + 1 < nx) sum += a_px[bi] * x[bi + 1];
-            if (i > 0)      sum += a_px[bi - 1] * x[bi - 1];
-            if (ny > 1)     sum += a_py[bi - nx] * x[bi - nx];
-            ax[bi] = sum;
-        } else {
-            ax[bi] = 0.0f;
-        }
-    }
-    for (int j = 1; j < ny - 1; j++) {
-        const int li = j * nx;
-        if (active[li]) {
-            float sum = a_diag[li] * x[li] + a_py[li] * x[li + nx] + a_py[li - nx] * x[li - nx];
-            if (nx > 1) sum += a_px[li] * x[li + 1];
-            ax[li] = sum;
-        } else {
-            ax[li] = 0.0f;
-        }
-        const int ri = li + (nx - 1);
-        if (active[ri]) {
-            float sum = a_diag[ri] * x[ri] + a_py[ri] * x[ri + nx] + a_py[ri - nx] * x[ri - nx];
-            if (nx > 1) sum += a_px[ri - 1] * x[ri - 1];
-            ax[ri] = sum;
-        } else {
-            ax[ri] = 0.0f;
-        }
-    }
-}
 
 static inline void rbgs_border_cell(int i, int j, int nx, int ny,
                                     const float *restrict inv_diag,
@@ -613,36 +544,41 @@ static void mg_build_coarse_operators(FluidSim *sim)
     }
 }
 
-static void mg_vcycle(FluidSim *sim, const float *restrict b0_in, float *restrict x0_out)
+static void mg_vcycle_warm(FluidSim *sim, const float *restrict b0_in,
+                           float *restrict x0_inout, bool apply_lcp)
 {
     int top = sim->mg_levels - 1;
     if (top >= FLUID_MAX_MG_LEVELS) top = FLUID_MAX_MG_LEVELS - 1;
     if (top < 0) return;
 
-    /* Downward leg: zero-init pre-smooth + fused residual & restriction */
-    for (int level = 0; level < top; level++) {
+    if (top == 0) {
+        mg_smooth_rbgs_ex(&sim->mg[0], b0_in, x0_inout, 6, apply_lcp ? sim->wall_adj : NULL);
+        return;
+    }
+
+    /* Level 0 downward leg preserves warm-started x0_inout */
+    mg_smooth_rbgs_ex(&sim->mg[0], b0_in, x0_inout, 1, NULL);
+    mg_restrict_residual(&sim->mg[0], b0_in, x0_inout, &sim->mg[1]);
+
+    /* Coarse downward leg: zero-init pre-smooth + fused residual & restriction */
+    for (int level = 1; level < top; level++) {
         MgLevel *lvl = &sim->mg[level];
         MgLevel *coarse = &sim->mg[level + 1];
-        const float *lb = (level == 0) ? b0_in : lvl->b;
-        float *lx = (level == 0) ? x0_out : lvl->x;
-
-        mg_smooth_rbgs_zero(lvl, lb, lx);
-        mg_restrict_residual(lvl, lb, lx, coarse);
+        mg_smooth_rbgs_zero(lvl, lvl->b, lvl->x);
+        mg_restrict_residual(lvl, lvl->b, lvl->x, coarse);
     }
 
     /* Coarsest level solve (1 zero-init sweep + 5 regular sweeps = 6 total) */
     MgLevel *top_lvl = &sim->mg[top];
-    const float *top_b = (top == 0) ? b0_in : top_lvl->b;
-    float *top_x = (top == 0) ? x0_out : top_lvl->x;
-    mg_smooth_rbgs_zero(top_lvl, top_b, top_x);
-    mg_smooth_rbgs_ex(top_lvl, top_b, top_x, 5, NULL);
+    mg_smooth_rbgs_zero(top_lvl, top_lvl->b, top_lvl->x);
+    mg_smooth_rbgs_ex(top_lvl, top_lvl->b, top_lvl->x, 5, NULL);
 
-    /* Upward leg: prolongate + post-smooth */
+    /* Upward leg: prolongate + post-smooth (fuses Wall LCP on level 0) */
     for (int level = top - 1; level >= 0; level--) {
         MgLevel *lvl = &sim->mg[level];
         const MgLevel *coarse = &sim->mg[level + 1];
         const float *lb = (level == 0) ? b0_in : lvl->b;
-        float *restrict lx = (level == 0) ? x0_out : lvl->x;
+        float *restrict lx = (level == 0) ? x0_inout : lvl->x;
         const float *restrict cx = coarse->x;
         const uint8_t *restrict lact = lvl->active;
         const int fnx = lvl->nx;
@@ -663,7 +599,8 @@ static void mg_vcycle(FluidSim *sim, const float *restrict b0_in, float *restric
             }
         }
 
-        mg_smooth_rbgs_ex(lvl, lb, lx, 1, NULL);
+        const uint8_t *lcp = (level == 0 && apply_lcp) ? sim->wall_adj : NULL;
+        mg_smooth_rbgs_ex(lvl, lb, lx, 1, lcp);
     }
 }
 
@@ -672,6 +609,7 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
     const int nx = sim->nx;
     const int ny = sim->ny;
     const int n = nx * ny;
+    (void)n;
     const int nxp = nx + 1;
     MgLevel *lvl0 = &sim->mg[0];
 
@@ -715,14 +653,20 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
                 tu_r * sim->u[j * nxp + (i + 1)] - tu_l * sim->u[j * nxp + i] +
                 tv_b * sim->v[(j + 1) * nx + i] - tv_t * sim->v[j * nx + i];
 
-            /* Mild volume-drift correction, scaled by open aperture & capped so
-             * cells pinched by moving rigid letters never explode pressure. */
+            /* Bidirectional volume-drift control:
+             * - Over-dense cells (>1.06) push gently outward (capped near pinched solids)
+             * - Strictly interior under-dense cells (<0.92, no AIR neighbors) pull back
+             *   toward 1.0 density so turbulent 2-PPC water never ratchets into spongy foam. */
             const float open_frac = clampf_val(0.25f * (tu_l + tu_r + tv_t + tv_b), 0.0f, 1.0f);
-            const float vol_err = clampf_val(sim->density[idx] - 1.08f, 0.0f, 0.75f);
-            b0[idx] = (-div + 1.6f * open_frac * vol_err) * inv_dt;
+            float vol_term = 0.0f;
+            const float d_cur = sim->density[idx];
+            if (d_cur > 1.06f) {
+                vol_term = 1.4f * open_frac * clampf_val(d_cur - 1.06f, 0.0f, 0.75f);
+            }
 
             float diag = 0.0f;
             const float phi_c = sim->liquid_phi[idx];
+            bool touches_air = false;
 
             /* Right neighbor */
             if (i + 1 < nx && tu_r > 1e-4f) {
@@ -731,6 +675,7 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
                     lvl0->a_px[idx] = -tu_r;
                     diag += tu_r;
                 } else if (rt == FLUID_CELL_AIR) {
+                    touches_air = true;
                     const float phi_n = sim->liquid_phi[idx + 1];
                     const float theta_air = clampf_val(-phi_c / fmaxf(phi_n - phi_c, 1e-3f), 0.15f, 1.0f);
                     diag += tu_r / theta_air;
@@ -742,6 +687,7 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
                 if (lt == FLUID_CELL_FLUID) {
                     diag += tu_l;
                 } else if (lt == FLUID_CELL_AIR) {
+                    touches_air = true;
                     const float phi_n = sim->liquid_phi[idx - 1];
                     const float theta_air = clampf_val(-phi_c / fmaxf(phi_n - phi_c, 1e-3f), 0.15f, 1.0f);
                     diag += tu_l / theta_air;
@@ -754,6 +700,7 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
                     lvl0->a_py[idx] = -tv_b;
                     diag += tv_b;
                 } else if (bt == FLUID_CELL_AIR) {
+                    touches_air = true;
                     const float phi_n = sim->liquid_phi[idx + nx];
                     const float theta_air = clampf_val(-phi_c / fmaxf(phi_n - phi_c, 1e-3f), 0.15f, 1.0f);
                     diag += tv_b / theta_air;
@@ -765,11 +712,17 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
                 if (tt == FLUID_CELL_FLUID) {
                     diag += tv_t;
                 } else if (tt == FLUID_CELL_AIR) {
+                    touches_air = true;
                     const float phi_n = sim->liquid_phi[idx - nx];
                     const float theta_air = clampf_val(-phi_c / fmaxf(phi_n - phi_c, 1e-3f), 0.15f, 1.0f);
                     diag += tv_t / theta_air;
                 }
             }
+
+            if (!touches_air && d_cur < 0.92f) {
+                vol_term = 0.85f * open_frac * clampf_val(d_cur - 0.96f, -0.45f, 0.0f);
+            }
+            b0[idx] = (-div + vol_term) * inv_dt;
 
             if (diag > 0.12f) {
                 lvl0->a_diag[idx] = diag;
@@ -791,105 +744,17 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
     /* 2. Build Galerkin coarse MG levels */
     mg_build_coarse_operators(sim);
 
-    /* 3. Matrix-Free MGPCG (warm-started from previous frame's pressure, zero-copy level 0) */
+    /* 3. Direct Warm-Started Multigrid V-Cycle with Fused Wall LCP:
+     *    Run 2 V-cycles during initial pressure warmup (preset load / gravity flip),
+     *    then 1 warm-started V-cycle per step (zero PCG overhead / dot products). */
     float *restrict x = sim->pressure;
-    float *restrict r = sim->pcg_r;
-    float *restrict z = sim->pcg_z;
-    float *restrict p = sim->pcg_p;
-    float *restrict ap = sim->pcg_ap;
-
-    mg_apply_operator(lvl0, x, ap);
-
-    double r_norm2 = 0.0;
-    double b_norm2 = 0.0;
-    for (int j = 0; j < ny; j++) {
-        const int row = j * nx;
-        float row_r2 = 0.0f;
-        float row_b2 = 0.0f;
-        for (int i = 0; i < nx; i++) {
-            const int idx = row + i;
-            const float ri = b0[idx] - ap[idx];
-            r[idx] = ri;
-            row_r2 += ri * ri;
-            row_b2 += b0[idx] * b0[idx];
-        }
-        r_norm2 += (double)row_r2;
-        b_norm2 += (double)row_b2;
+    if (sim->mg_warmup_frames > 0) {
+        mg_vcycle_warm(sim, b0, x, false);
+        mg_vcycle_warm(sim, b0, x, true);
+        sim->mg_warmup_frames--;
+        sim->last_pcg_iters = 2;
+    } else {
+        mg_vcycle_warm(sim, b0, x, true);
+        sim->last_pcg_iters = 1;
     }
-
-    const double tol2 = fmax(1e-8, b_norm2 * 1e-5);
-    int iters = 0;
-    const int max_pcg_iters = (n >= 65536) ? 2 : 3;
-
-    if (r_norm2 > tol2) {
-        mg_vcycle(sim, r, z);
-
-        double rz_old = 0.0;
-        for (int j = 0; j < ny; j++) {
-            const int row = j * nx;
-            float row_rz = 0.0f;
-            for (int i = 0; i < nx; i++) {
-                const int idx = row + i;
-                const float zi = z[idx];
-                p[idx] = zi;
-                row_rz += r[idx] * zi;
-            }
-            rz_old += (double)row_rz;
-        }
-
-        for (iters = 1; iters <= max_pcg_iters; iters++) {
-            mg_apply_operator(lvl0, p, ap);
-
-            double pap = 0.0;
-            for (int j = 0; j < ny; j++) {
-                const int row = j * nx;
-                float row_pap = 0.0f;
-                for (int i = 0; i < nx; i++) {
-                    row_pap += p[row + i] * ap[row + i];
-                }
-                pap += (double)row_pap;
-            }
-            if (pap <= 1e-12) break;
-
-            const float alpha = (float)(rz_old / pap);
-            double new_r2 = 0.0;
-            for (int j = 0; j < ny; j++) {
-                const int row = j * nx;
-                float row_r2 = 0.0f;
-                for (int i = 0; i < nx; i++) {
-                    const int idx = row + i;
-                    x[idx] += alpha * p[idx];
-                    const float ri = r[idx] - alpha * ap[idx];
-                    r[idx] = ri;
-                    row_r2 += ri * ri;
-                }
-                new_r2 += (double)row_r2;
-            }
-            if (new_r2 <= tol2 || iters == max_pcg_iters) break;
-
-            mg_vcycle(sim, r, z);
-
-            double rz_new = 0.0;
-            for (int j = 0; j < ny; j++) {
-                const int row = j * nx;
-                float row_rz = 0.0f;
-                for (int i = 0; i < nx; i++) {
-                    row_rz += r[row + i] * z[row + i];
-                }
-                rz_new += (double)row_rz;
-            }
-            if (fabs(rz_old) <= 1e-16) break;
-
-            const float beta = (float)(rz_new / rz_old);
-            for (int i = 0; i < n; i++) {
-                p[i] = z[i] + beta * p[i];
-            }
-            rz_old = rz_new;
-        }
-    }
-
-    /* 4. Final Projected RBGS LCP sweep on wall-adjacent cells (zero-copy directly on x & b0) */
-    mg_smooth_rbgs_ex(lvl0, b0, x, 1, sim->wall_adj);
-
-    sim->last_pcg_iters = (iters > max_pcg_iters) ? max_pcg_iters : iters;
 }
