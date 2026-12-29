@@ -348,9 +348,11 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
                 tu_r * sim->u[j * nxp + (i + 1)] - tu_l * sim->u[j * nxp + i] +
                 tv_b * sim->v[(j + 1) * nx + i] - tv_t * sim->v[j * nx + i];
 
-            /* Mild volume-drift correction from density target (~4 particles/cell) */
-            const float vol_err = fmaxf(0.0f, sim->density[idx] - 1.05f);
-            lvl0->b[idx] = -div / dt + 2.0f * vol_err / dt;
+            /* Mild volume-drift correction, scaled by open aperture & capped so
+             * cells pinched by moving rigid letters never explode pressure. */
+            const float open_frac = clampf_val(0.25f * (tu_l + tu_r + tv_t + tv_b), 0.0f, 1.0f);
+            const float vol_err = clampf_val(sim->density[idx] - 1.08f, 0.0f, 0.75f);
+            lvl0->b[idx] = -div / dt + (1.6f * open_frac * vol_err) / dt;
 
             float diag = 0.0f;
             const float phi_c = sim->liquid_phi[idx];
@@ -402,7 +404,7 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
                 }
             }
 
-            if (diag > 1e-5f) {
+            if (diag > 0.12f) {
                 lvl0->a_diag[idx] = diag;
                 lvl0->active[idx] = 1;
                 fluid_count++;

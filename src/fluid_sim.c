@@ -115,7 +115,8 @@ static void rebuild_solid_geometry(FluidSim *sim)
                 } else {
                     const float pa = sim->node_sdf[j * nxp + i];
                     const float pb = sim->node_sdf[(j + 1) * nxp + i];
-                    sim->u_theta[u_idx] = open_aperture_fraction(pa, pb);
+                    const float th = open_aperture_fraction(pa, pb);
+                    sim->u_theta[u_idx] = (th < 0.05f) ? 0.0f : th;
                 }
             }
         }
@@ -129,7 +130,8 @@ static void rebuild_solid_geometry(FluidSim *sim)
                 } else {
                     const float pa = sim->node_sdf[j * nxp + i];
                     const float pb = sim->node_sdf[j * nxp + (i + 1)];
-                    sim->v_theta[v_idx] = open_aperture_fraction(pa, pb);
+                    const float th = open_aperture_fraction(pa, pb);
+                    sim->v_theta[v_idx] = (th < 0.05f) ? 0.0f : th;
                 }
             }
         }
@@ -644,8 +646,10 @@ void fluid_sim_load_preset(FluidSim *sim, SimPreset preset)
     switch (preset) {
         case SIM_PRESET_FLOATING_LOGO:
             if (sim->logo_obstacle_enabled) {
-                rigid_world_spawn_word(&sim->letters, "ASCIIUI", 2, LETTER_BODY_FLOAT,
-                                       nx * 0.50f, ny * 0.49f, sim->nx, sim->ny, true, true);
+                /* Hero ASCIIUI starts static in place; clicking or dragging any letter
+                 * wakes it into dynamic floating physics. */
+                rigid_world_spawn_word(&sim->letters, "ASCIIUI", 2, LETTER_BODY_PIN,
+                                       nx * 0.50f, ny * 0.49f, sim->nx, sim->ny, true, false);
             }
             break;
 
@@ -919,18 +923,26 @@ static void resolve_particle_solid_sdf(const FluidSim *sim, float *x, float *y, 
             const int cj = clampi_val((int)(*y), 0, ny - 1);
             const int cidx = cj * nx + ci;
             float svx = 0.0f, svy = 0.0f;
-            if (sim->rigid_sdf[cidx] < 0.65f) {
-                svx = sim->rigid_vx[cidx];
-                svy = sim->rigid_vy[cidx];
+            const bool hit_rigid = (sim->rigid_sdf[cidx] < 0.55f);
+            if (hit_rigid) {
+                const float vcap = (float)nx * 0.65f;
+                svx = clampf_val(sim->rigid_vx[cidx], -vcap, vcap);
+                svy = clampf_val(sim->rigid_vy[cidx], -vcap, vcap);
             }
 
             const float vn_rel = (*vx - svx) * gx + (*vy - svy) * gy;
             if (vn_rel < 0.0f) {
                 *vx -= vn_rel * gx;
                 *vy -= vn_rel * gy;
-                if (sim->rigid_sdf[cidx] < 0.65f) {
-                    *vx += (svx - *vx) * 0.18f;
-                    *vy += (svy - *vy) * 0.18f;
+                if (hit_rigid) {
+                    *vx += (svx - *vx) * 0.08f;
+                    *vy += (svy - *vy) * 0.08f;
+                }
+                const float max_v = (float)nx * 0.85f;
+                const float sp = hypotf(*vx, *vy);
+                if (sp > max_v) {
+                    *vx *= max_v / sp;
+                    *vy *= max_v / sp;
                 }
             }
         }
@@ -1079,7 +1091,8 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     if (sim->letters.count > 0) {
         rigid_world_step(&sim->letters, nx, ny,
                          sim->density, sim->u, sim->v,
-                         sim->user_wall_sdf, sim->impact_foam,
+                         sim->solid_sdf, sim->user_wall_sdf,
+                         sim->impact_foam,
                          grav_x, grav_y, dt);
         rigid_world_rasterize_sdf(&sim->letters, nx, ny,
                                   sim->rigid_sdf, sim->rigid_vx, sim->rigid_vy);

@@ -146,7 +146,7 @@ static void configure_letter_mass(RigidLetter *b)
         return;
     }
 
-    b->density_ratio = (b->mode == LETTER_BODY_FLOAT) ? 0.50f : 2.10f;
+    b->density_ratio = (b->mode == LETTER_BODY_FLOAT) ? 0.42f : 2.10f;
     const float cell_mass = b->density_ratio * pix_area;
     b->mass = fmaxf(0.1f, (float)b->cell_count * cell_mass);
     b->inv_mass = 1.0f / b->mass;
@@ -385,10 +385,16 @@ bool rigid_world_grab_begin(RigidLetterWorld *world, float gx, float gy)
 
     RigidLetter *b = &world->items[idx];
     if (b->mode == LETTER_BODY_PIN) {
-        /* Allow grabbing a pinned letter to unpin & throw it immediately?
-         * Keep pinned obstacles static so pinned pegs/dams stay put;
-         * only dynamic (FLOAT/SINK) letters are grabbed & thrown. */
-        return false;
+        if (b->is_hero_letter) {
+            /* Hero ASCIIUI letters start static and become dynamic floating bodies
+             * as soon as the user clicks or drags them. */
+            b->mode = LETTER_BODY_FLOAT;
+            b->float_tethered = false;
+            configure_letter_mass(b);
+        } else {
+            /* Keep user-pinned dams and pachinko pegs static on click (right-click unpins). */
+            return false;
+        }
     }
 
     b->float_tethered = false;
@@ -550,6 +556,7 @@ void rigid_world_step(RigidLetterWorld *world,
                       const float *density,
                       const float *u,
                       const float *v,
+                      const float *solid_sdf,
                       const float *user_wall_sdf,
                       float *impact_foam,
                       float grav_x, float grav_y,
@@ -558,8 +565,11 @@ void rigid_world_step(RigidLetterWorld *world,
     if (!world || world->count == 0 || dt <= 0.0f) return;
 
     const int nxp = nx + 1;
-    const float max_lin_v = (float)nx * 0.85f;
-    const float max_omega = 12.0f;
+    const float max_lin_v = (float)nx * 0.70f;
+    const float max_omega = 10.0f;
+    const float g_mag = hypotf(grav_x, grav_y);
+    const float g_dir_x = (g_mag > 1e-4f) ? (grav_x / g_mag) : 0.0f;
+    const float g_dir_y = (g_mag > 1e-4f) ? (grav_y / g_mag) : 1.0f;
 
     /* 1. Fluid buoyancy, hydrodynamic drag/torque, gravity, tether, and grab spring */
     for (int i = 0; i < FLUID_MAX_RIGID_LETTERS; i++) {
@@ -581,7 +591,12 @@ void rigid_world_step(RigidLetterWorld *world,
         float sub_sum = 0.0f;
         float max_rel_spd = 0.0f;
 
-        const float probe_r = 0.90f * b->pixel_size + 1.35f;
+        /* 8-direction ring just outside the glyph stroke + downward hydrostatic check */
+        const float pr = 0.72f * b->pixel_size + 0.90f;
+        const float prd = pr * 0.70710678f;
+        const float off_x[8] = {  pr, -pr, 0.0f, 0.0f,  prd, -prd,  prd, -prd };
+        const float off_y[8] = { 0.0f, 0.0f,  pr, -pr,  prd,  prd, -prd, -prd };
+        const float support_dist = b->pixel_size + 2.2f;
 
         for (int k = 0; k < b->cell_count; k++) {
             const float rx = b->cell_lx[k] * ca - b->cell_ly[k] * sa;
@@ -589,37 +604,73 @@ void rigid_world_step(RigidLetterWorld *world,
             const float wx = b->x + rx;
             const float wy = b->y + ry;
 
-            /* Because solid_sdf excludes water particles from the letter's interior,
-             * probe surrounding fluid around the stroke to measure displaced water & flow. */
-            const float px_pts[5] = { wx, wx - probe_r, wx + probe_r, wx, wx };
-            const float py_pts[5] = { wy, wy, wy, wy - probe_r, wy + probe_r };
-
-            float d_max = 0.0f;
+            /* Average water fill over surrounding NON-SOLID cells so a single trapped
+             * droplet inside a letter notch cannot spoof full submersion in mid-air. */
+            float fill_sum = 0.0f;
+            int open_cnt = 0;
+            int wet_cnt = 0;
             float fu_sum = 0.0f;
             float fv_sum = 0.0f;
             float w_sum = 0.0f;
-            for (int s = 0; s < 5; s++) {
-                const float ds = sample_grid(density, nx, ny, px_pts[s], py_pts[s]);
-                if (ds > d_max) d_max = ds;
-                if (ds > 0.05f) {
-                    const int ui = clampi_r((int)px_pts[s], 0, nx - 1);
-                    const int uj = clampi_r((int)py_pts[s], 0, ny - 1);
-                    const float su = 0.5f * (u[uj * nxp + ui] + u[uj * nxp + ui + 1]);
-                    const float sv = 0.5f * (v[uj * nx + ui] + v[(uj + 1) * nx + ui]);
-                    fu_sum += su * ds;
-                    fv_sum += sv * ds;
-                    w_sum += ds;
+
+            for (int s = 0; s < 8; s++) {
+                const float sx = wx + off_x[s];
+                const float sy = wy + off_y[s];
+                const int si = clampi_r((int)sx, 0, nx - 1);
+                const int sj = clampi_r((int)sy, 0, ny - 1);
+                const int sidx = sj * nx + si;
+                if (solid_sdf && solid_sdf[sidx] <= 0.0f) continue;
+
+                open_cnt++;
+                const float ds = density[sidx];
+                const float f_cell = clampf_r(ds / 0.90f, 0.0f, 1.0f);
+                fill_sum += f_cell;
+                if (ds > 0.25f) {
+                    wet_cnt++;
+                    const float su = 0.5f * (u[sj * nxp + si] + u[sj * nxp + si + 1]);
+                    const float sv = 0.5f * (v[sj * nx + si] + v[(sj + 1) * nx + si]);
+                    fu_sum += su * f_cell;
+                    fv_sum += sv * f_cell;
+                    w_sum += f_cell;
                 }
             }
 
-            const float sub = clampf_r(d_max / 0.75f, 0.0f, 1.15f);
-            if (sub <= 0.01f) continue;
+            const int min_wet = (open_cnt >= 3) ? 2 : 1;
+            if (open_cnt == 0 || wet_cnt < min_wet) continue;
 
+            const float avg_fill = fill_sum / (float)open_cnt;
+            if (avg_fill < 0.22f) continue;
+
+            /* Hydrostatic support check: free-falling droplets in mid-air are weightless
+             * and cannot exert buoyancy. Require connected fluid or floor beneath along +g. */
+            float buoy_gate = 0.0f;
+            if (g_mag > 1e-4f) {
+                const float bx1 = wx + g_dir_x * support_dist;
+                const float by1 = wy + g_dir_y * support_dist;
+                const float bx2 = wx + g_dir_x * (support_dist * 1.85f);
+                const float by2 = wy + g_dir_y * (support_dist * 1.85f);
+                const bool near_floor = (bx1 < 2.2f || bx1 > (float)nx - 2.2f ||
+                                         by1 < 2.2f || by1 > (float)ny - 2.2f ||
+                                         bx2 < 2.2f || bx2 > (float)nx - 2.2f ||
+                                         by2 < 2.2f || by2 > (float)ny - 2.2f);
+                const float d_b1 = sample_grid(density, nx, ny, bx1, by1);
+                const float d_b2 = sample_grid(density, nx, ny, bx2, by2);
+                const float s_b1 = solid_sdf ? sample_grid(solid_sdf, nx, ny, bx1, by1) : 1.0f;
+                const float d_sup = fmaxf(d_b1, d_b2);
+                if (near_floor || s_b1 <= 0.0f) {
+                    buoy_gate = 1.0f;
+                } else if (d_sup > 0.22f) {
+                    buoy_gate = clampf_r((d_sup - 0.18f) / 0.55f, 0.0f, 1.0f);
+                }
+            }
+
+            const float sub = clampf_r((avg_fill - 0.12f) / 0.78f, 0.0f, 1.0f);
             sub_sum += sub;
 
-            /* Buoyancy: upward force opposing gravity proportional to displaced water */
-            const float bfx = -sub * pix_area * grav_x;
-            const float bfy = -sub * pix_area * grav_y;
+            /* Buoyancy: strictly bounded <= 1.0 * water weight, gated by hydrostatic support */
+            const float b_sub = sub * buoy_gate;
+            const float bfx = -b_sub * pix_area * grav_x;
+            const float bfy = -b_sub * pix_area * grav_y;
 
             const float fu = (w_sum > 1e-4f) ? (fu_sum / w_sum) : 0.0f;
             const float fv = (w_sum > 1e-4f) ? (fv_sum / w_sum) : 0.0f;
@@ -631,9 +682,9 @@ void rigid_world_step(RigidLetterWorld *world,
             const float rspd = hypotf(rvx, rvy);
             if (rspd > max_rel_spd) max_rel_spd = rspd;
 
-            /* Stable hydrodynamic drag force */
-            const float drag_k = fminf(3.6f * sub * pix_area,
-                                       (0.32f * b->density_ratio * pix_area) / fmaxf(dt, 1e-4f));
+            /* Stable hydrodynamic drag force (only meaningful when actually immersed) */
+            const float drag_k = fminf(3.0f * b_sub * pix_area,
+                                       (0.28f * b->density_ratio * pix_area) / fmaxf(dt, 1e-4f));
             const float dfx = drag_k * rvx;
             const float dfy = drag_k * rvy;
 

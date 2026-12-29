@@ -437,7 +437,7 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
             base_fg = util_lerp_color(palette->text_primary, palette->wall_fg, 0.45f);
             fill_cp = use_unicode ? glyphs->shade_heavy : '@';
             edge_cp = use_unicode ? glyphs->block_full : '#';
-        } else if (b->mode == LETTER_BODY_PIN) {
+        } else if (b->mode == LETTER_BODY_PIN && !b->is_hero_letter) {
             base_fg = palette->accent;
             fill_cp = use_unicode ? glyphs->shade_heavy : '=';
             edge_cp = use_unicode ? glyphs->block_full : '+';
