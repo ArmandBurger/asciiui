@@ -14,7 +14,7 @@ else()
 endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Build vendored raylib 6.2 without examples
+# Build raylib 6.2 submodule without examples
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 
 if(EMSCRIPTEN)
@@ -51,7 +51,7 @@ if(EMSCRIPTEN)
     add_compile_options(-Oz -flto)
 endif()
 
-add_subdirectory(vendor/raylib)
+add_subdirectory(raylib)
 
 if(NOT EMSCRIPTEN)
     find_package(OpenMP)
