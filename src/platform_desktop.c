@@ -156,3 +156,8 @@ bool platform_is_web(void)
 {
     return false;
 }
+
+SimQuality platform_recommended_quality(void)
+{
+    return SIM_QUALITY_MED;
+}

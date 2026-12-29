@@ -38,7 +38,6 @@ typedef struct {
     float *a_py;     /* Symmetric off-diagonal to (i, j+1), <= 0 */
     float *x;
     float *b;
-    float *r;
     uint8_t *active;
 } MgLevel;
 

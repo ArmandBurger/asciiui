@@ -36,5 +36,6 @@ void platform_run_loop(PlatformFrameFn frame_fn, PlatformShouldExitFn should_exi
 
 /* Platform capability queries (keeps #ifdef PLATFORM_WEB out of UI modules) */
 bool platform_is_web(void);
+SimQuality platform_recommended_quality(void);
 
 #endif /* ASCIIUI_PLATFORM_H */

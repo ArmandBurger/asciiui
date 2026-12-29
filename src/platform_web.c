@@ -3,11 +3,39 @@
 
 #include <emscripten/emscripten.h>
 
+static int g_web_resize_pending = 0;
+static int g_web_vw = 1280;
+static int g_web_vh = 720;
+
+EMSCRIPTEN_KEEPALIVE void asciiui_on_web_resize(int w, int h)
+{
+    g_web_vw = (w > 320) ? w : 320;
+    g_web_vh = (h > 240) ? h : 240;
+    g_web_resize_pending = 1;
+}
+
 bool platform_init_window(const AppSettings *settings, const char *title)
 {
     (void)settings;
     const int init_w = EM_ASM_INT({ return Math.max(320, Math.floor(window.innerWidth)); });
     const int init_h = EM_ASM_INT({ return Math.max(240, Math.floor(window.innerHeight)); });
+    g_web_vw = init_w;
+    g_web_vh = init_h;
+    g_web_resize_pending = 0;
+
+    EM_ASM({
+        if (!window['__asciiuiResizeHooked']) {
+            window['__asciiuiResizeHooked'] = true;
+            window.addEventListener('resize', function() {
+                if (Module['_asciiui_on_web_resize']) {
+                    Module['_asciiui_on_web_resize'](
+                        Math.max(320, Math.floor(window.innerWidth)),
+                        Math.max(240, Math.floor(window.innerHeight)));
+                }
+            }, { passive: true });
+        }
+    });
+
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_VSYNC_HINT);
     InitWindow(init_w, init_h, title);
     if (!IsWindowReady()) {
@@ -30,10 +58,10 @@ void platform_set_vsync(bool enabled)
 
 void platform_sync_viewport(void)
 {
-    const int vw = EM_ASM_INT({ return Math.max(320, Math.floor(window.innerWidth)); });
-    const int vh = EM_ASM_INT({ return Math.max(240, Math.floor(window.innerHeight)); });
-    if (vw != GetScreenWidth() || vh != GetScreenHeight()) {
-        SetWindowSize(vw, vh);
+    if (!g_web_resize_pending) return;
+    g_web_resize_pending = 0;
+    if (g_web_vw != GetScreenWidth() || g_web_vh != GetScreenHeight()) {
+        SetWindowSize(g_web_vw, g_web_vh);
     }
 }
 
@@ -138,4 +166,19 @@ void platform_run_loop(PlatformFrameFn frame_fn, PlatformShouldExitFn should_exi
 bool platform_is_web(void)
 {
     return true;
+}
+
+SimQuality platform_recommended_quality(void)
+{
+    const int is_mobile_or_low = EM_ASM_INT({
+        try {
+            var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+            var narrow = Math.min(window.innerWidth || 0, window.innerHeight || 0) < 768;
+            var lowCores = (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
+            return (coarse || narrow || lowCores) ? 1 : 0;
+        } catch (e) {
+            return 0;
+        }
+    });
+    return is_mobile_or_low ? SIM_QUALITY_LOW : SIM_QUALITY_MED;
 }

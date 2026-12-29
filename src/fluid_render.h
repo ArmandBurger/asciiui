@@ -6,12 +6,25 @@
 #include "theme.h"
 
 typedef struct {
+    int i0_c, i0_l, i0_r;
+    int i0_br0, i0_br1;
+    int cell_i0;
+    float fx_c, fx_l, fx_r;
+    float fx_br0, fx_br1;
+} FluidColLut;
+
+typedef struct {
     /* Temporal EMA smoothing buffers sized to the ASCII grid (zero 280Hz flicker) */
     float *smooth_dens;
     float *smooth_speed;
     int smooth_cols;
     int smooth_rows;
     int smooth_cap;
+
+    /* Precomputed per-column bilinear lookup table (rebuilt only on grid/sim resize) */
+    FluidColLut *col_lut;
+    int lut_cols;
+    int lut_snx;
 } FluidRenderState;
 
 void fluid_render_init(FluidRenderState *state);

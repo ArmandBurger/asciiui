@@ -203,6 +203,7 @@ bool app_init(App *app)
     memset(app, 0, sizeof(*app));
 
     settings_set_defaults(&app->settings);
+    app->settings.sim_quality = platform_recommended_quality();
     load_settings(&app->settings);
 
     if (!platform_init_window(&app->settings, "asciiui")) {
