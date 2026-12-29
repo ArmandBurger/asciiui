@@ -157,10 +157,10 @@ static void handle_keyboard_shortcuts(FluidHudState *hud, FluidSim *sim,
 }
 
 void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *settings,
-                            const AsciiGrid *grid, bool menu_is_open,
-                            bool hero_prompt_hovered, float dt)
+                            const AsciiGrid *canvas_grid, const AsciiGrid *ui_grid,
+                            bool menu_is_open, bool hero_prompt_hovered, float dt)
 {
-    if (!hud || !sim || !settings || !grid) return;
+    if (!hud || !sim || !settings || !canvas_grid || !ui_grid) return;
 
     if (menu_is_open) {
         hud->prev_mouse_valid = false;
@@ -170,24 +170,24 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
     handle_keyboard_shortcuts(hud, sim, settings, dt);
 
     const Vector2 mpos = GetMousePosition();
-    int mc = -1, mr = -1;
-    const bool on_grid = ascii_grid_screen_to_cell(grid, mpos, &mc, &mr);
+    int ui_mc = -1, ui_mr = -1;
+    const bool on_ui_grid = ascii_grid_screen_to_cell(ui_grid, mpos, &ui_mc, &ui_mr);
 
-    if (on_grid && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        if (handle_toolbar_click(hud, settings, grid, mc, mr)) {
+    if (on_ui_grid && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (handle_toolbar_click(hud, settings, ui_grid, ui_mc, ui_mr)) {
             hud->prev_mouse_valid = false;
             return;
         }
     }
 
-    const bool on_hud = (settings->sim_hud_toolbar && on_grid && mr == grid->rows - 1);
+    const bool on_hud = (settings->sim_hud_toolbar && on_ui_grid && ui_mr == ui_grid->rows - 1);
     if (on_hud || hero_prompt_hovered) {
         hud->prev_mouse_valid = false;
         return;
     }
 
-    const float norm_x = (mpos.x - grid->origin_x) / ((float)grid->cols * grid->cell_w);
-    const float norm_y = (mpos.y - grid->origin_y) / ((float)grid->rows * grid->cell_h);
+    const float norm_x = (mpos.x - canvas_grid->origin_x) / ((float)canvas_grid->cols * canvas_grid->cell_w);
+    const float norm_y = (mpos.y - canvas_grid->origin_y) / ((float)canvas_grid->rows * canvas_grid->cell_h);
     const float gx = norm_x * (float)sim->nx;
     const float gy = norm_y * (float)sim->ny;
 

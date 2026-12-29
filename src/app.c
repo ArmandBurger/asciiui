@@ -9,6 +9,18 @@
 #include <string.h>
 
 #define CONFIG_STORAGE_KEY "asciiui.cfg"
+#define UI_BASE_CELL_SCALE 22.0f /* Exact 2:1 downscale of the 44px glyph atlas */
+#define UI_MIN_CELL_SCALE  12.0f
+
+static float compute_ui_cell_scale(int win_w, int win_h, float glyph_aspect)
+{
+    /* Keep UI elements at a static 22px cell size independent of settings.cell_scale;
+     * only shrink smoothly if the viewport itself is too small for the 68x22 submenu. */
+    const float fit_w = (float)win_w / (72.0f * fmaxf(glyph_aspect, 0.4f));
+    const float fit_h = (float)win_h / 24.0f;
+    const float s = fminf(UI_BASE_CELL_SCALE, fminf(fit_w, fit_h));
+    return fmaxf(UI_MIN_CELL_SCALE, floorf(s));
+}
 
 static float current_viewport_aspect(void)
 {
@@ -36,8 +48,8 @@ static void load_settings(AppSettings *settings)
 
 static void sync_logo_obstacle_sdf(App *app)
 {
-    const int cols = app->grid.cols;
-    const int rows = app->grid.rows;
+    const int cols = app->ui_grid.cols;
+    const int rows = app->ui_grid.rows;
     uint8_t *mask = (uint8_t *)malloc((size_t)cols * (size_t)rows);
     if (!mask) return;
 
@@ -86,7 +98,12 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
 
     const float cell_h = app->display_cell_scale;
     const float cell_w = fmaxf(6.0f, cell_h * app->renderer.glyph_aspect);
-    ascii_grid_resize(&app->grid, win_w, win_h, cell_w, cell_h);
+    ascii_grid_resize(&app->canvas_grid, win_w, win_h, cell_w, cell_h);
+
+    app->ui_cell_scale = compute_ui_cell_scale(win_w, win_h, app->renderer.glyph_aspect);
+    const float ui_cell_h = app->ui_cell_scale;
+    const float ui_cell_w = fmaxf(6.0f, ui_cell_h * app->renderer.glyph_aspect);
+    ascii_grid_resize(&app->ui_grid, win_w, win_h, ui_cell_w, ui_cell_h);
 
     /* Debounced dynamic MAC aspect-ratio adaptation after viewport resize settles */
     if (app->pending_aspect_sync && app->preset_loaded && (time_sec - app->last_resize_time) > 0.25) {
@@ -99,15 +116,14 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
         }
     }
 
-    /* Keep ASCIIUI logo obstacle SDF synchronized without stuttering mid-zoom */
-    const bool scale_settled = (fabsf(target_scale - app->display_cell_scale) < 0.05f);
-    const bool logo_needs_sync = (app->grid.cols != app->last_logo_cols ||
-                                  app->grid.rows != app->last_logo_rows ||
+    /* Keep ASCIIUI logo obstacle SDF synchronized with the static UI grid */
+    const bool logo_needs_sync = (app->ui_grid.cols != app->last_logo_cols ||
+                                  app->ui_grid.rows != app->last_logo_rows ||
                                   app->settings.charset != app->last_logo_charset ||
                                   app->sim.nx != app->last_sim_nx ||
                                   app->sim.ny != app->last_sim_ny);
     if (logo_needs_sync &&
-        (scale_settled || !app->preset_loaded || (time_sec - app->last_logo_sdf_time) > 0.08)) {
+        (!app->preset_loaded || (time_sec - app->last_logo_sdf_time) > 0.08)) {
         sync_logo_obstacle_sdf(app);
         app->last_logo_sdf_time = time_sec;
         if (!app->preset_loaded) {
@@ -170,30 +186,37 @@ static void compose_and_render(App *app, float dt, double time_sec)
                               palette->scrim_bg, palette->shadow,
                               &clear_color, &grid_bg, &dot_opacity);
 
-    ascii_grid_clear(&app->grid, grid_bg);
+    /* Pass 1: Scaled simulation & backdrop canvas grid */
+    ascii_grid_clear(&app->canvas_grid, grid_bg);
 
     if (dot_opacity > 0.01f) {
-        ascii_art_draw_backdrop_dots(&app->grid, &app->settings, palette, dot_opacity);
+        ascii_art_draw_backdrop_dots(&app->canvas_grid, &app->settings, palette, dot_opacity);
     }
 
-    fluid_render_to_grid(&app->fluid_render, &app->grid, &app->sim,
+    fluid_render_to_grid(&app->fluid_render, &app->canvas_grid, &app->sim,
                          &app->settings, palette, glyphs, dt);
 
+    /* Pass 2: Static-size UI layer (hero wordmark, HUD toolbar, floating menu) */
+    ascii_grid_clear(&app->ui_grid, BLANK);
+
     const float hero_dim = util_ease_out_cubic(app->menu.open_progress);
-    app->menu.last_hero_prompt = ascii_art_draw_hero(&app->grid, &app->settings, palette, glyphs,
+    app->menu.last_hero_prompt = ascii_art_draw_hero(&app->ui_grid, &app->settings, palette, glyphs,
                                                      time_sec, app->menu.hero_prompt_hovered, hero_dim);
 
     if (app->menu.screen == MENU_CLOSED) {
-        fluid_hud_draw(&app->hud, &app->grid, &app->sim, &app->settings, palette, glyphs,
+        fluid_hud_draw(&app->hud, &app->ui_grid, &app->sim, &app->settings, palette, glyphs,
                        GetFPS(), app->last_rend_ms);
     }
 
-    menu_ui_draw(&app->menu, &app->grid, &app->settings, palette, glyphs, time_sec);
+    menu_ui_draw(&app->menu, &app->ui_grid, &app->settings, palette, glyphs, time_sec);
 
+    const int shadow_px = shadow_depth_pixels(app->settings.shadow_depth);
     BeginDrawing();
     ClearBackground(clear_color);
-    ascii_renderer_draw(&app->renderer, &app->grid, app->display_cell_scale,
-                        shadow_depth_pixels(app->settings.shadow_depth), palette->shadow);
+    ascii_renderer_draw(&app->renderer, &app->canvas_grid, app->display_cell_scale,
+                        shadow_px, palette->shadow);
+    ascii_renderer_draw(&app->renderer, &app->ui_grid, app->ui_cell_scale,
+                        shadow_px, palette->shadow);
     app->last_rend_ms = (GetTime() - rend_t0) * 1000.0;
     EndDrawing();
 }
@@ -208,7 +231,8 @@ bool app_init(App *app)
 
     platform_init_window(&app->settings, "asciiui");
 
-    ascii_grid_init(&app->grid);
+    ascii_grid_init(&app->canvas_grid);
+    ascii_grid_init(&app->ui_grid);
     ascii_renderer_init(&app->renderer);
 
     if (!fluid_sim_init_aspect(&app->sim, app->settings.sim_quality, current_viewport_aspect())) {
@@ -229,6 +253,8 @@ bool app_init(App *app)
     app->last_win_w = GetScreenWidth();
     app->last_win_h = GetScreenHeight();
     app->display_cell_scale = (float)app->settings.cell_scale;
+    app->ui_cell_scale = compute_ui_cell_scale(app->last_win_w, app->last_win_h,
+                                               app->renderer.glyph_aspect);
     app->last_synced_theme = app->settings.theme;
 
     platform_sync_page_bg(theme_get_palette(app->settings.theme)->scrim_bg);
@@ -248,8 +274,9 @@ void app_frame(void *ctx)
 
     update_viewport_and_grid(app, dt, time_sec);
 
-    menu_ui_update(&app->menu, &app->settings, &app->grid, dt);
-    fluid_hud_handle_input(&app->hud, &app->sim, &app->settings, &app->grid,
+    menu_ui_update(&app->menu, &app->settings, &app->ui_grid, dt);
+    fluid_hud_handle_input(&app->hud, &app->sim, &app->settings,
+                           &app->canvas_grid, &app->ui_grid,
                            app->menu.screen != MENU_CLOSED, app->menu.hero_prompt_hovered, dt);
 
     process_requests(app);
@@ -273,6 +300,7 @@ void app_shutdown(App *app)
     fluid_render_free(&app->fluid_render);
     fluid_sim_free(&app->sim);
     ascii_renderer_free(&app->renderer);
-    ascii_grid_free(&app->grid);
+    ascii_grid_free(&app->ui_grid);
+    ascii_grid_free(&app->canvas_grid);
     CloseWindow();
 }

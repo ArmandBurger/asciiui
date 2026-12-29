@@ -1,5 +1,6 @@
 #include "ascii_renderer.h"
 #include "ascii_grid_shader.h"
+#include "rlgl.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -181,8 +182,10 @@ static bool ensure_cell_textures(AsciiRenderer *r, int cols, int rows)
         return true;
     }
 
-    const int new_cap_cols = round_up_64(cols, 256);
-    const int new_cap_rows = round_up_64(rows, 128);
+    const int want_cols = (cols > r->tex_cap_cols) ? cols : r->tex_cap_cols;
+    const int want_rows = (rows > r->tex_cap_rows) ? rows : r->tex_cap_rows;
+    const int new_cap_cols = round_up_64(want_cols, 256);
+    const int new_cap_rows = round_up_64(want_rows, 128);
     if (r->tex_cap_cols >= new_cap_cols && r->tex_cap_rows >= new_cap_rows && r->tex_fg[0].id != 0) {
         return true;
     }
@@ -467,6 +470,12 @@ void ascii_renderer_draw(AsciiRenderer *renderer, const AsciiGrid *grid,
     SetShaderValue(renderer->shader, renderer->loc_shadow_px, &shadow_px, SHADER_UNIFORM_INT);
     SetShaderValue(renderer->shader, renderer->loc_shadow_color, shadow_col_v, SHADER_UNIFORM_VEC4);
 
+    /* Exact Porter-Duff source-over compositing so multi-pass UI + canvas layers
+     * preserve destination alpha cleanly on transparent desktop windows */
+    rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA,
+                              RL_ONE, RL_ONE_MINUS_SRC_ALPHA,
+                              RL_FUNC_ADD, RL_FUNC_ADD);
+    BeginBlendMode(BLEND_CUSTOM_SEPARATE);
     BeginShaderMode(renderer->shader);
     SetShaderValueTexture(renderer->shader, renderer->loc_tex_fg, renderer->tex_fg[slot]);
     SetShaderValueTexture(renderer->shader, renderer->loc_tex_bg, renderer->tex_bg[slot]);
@@ -478,4 +487,5 @@ void ascii_renderer_draw(AsciiRenderer *renderer, const AsciiGrid *grid,
                    (Rectangle){ 0.0f, 0.0f, screen_v[0], screen_v[1] },
                    (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
     EndShaderMode();
+    EndBlendMode();
 }

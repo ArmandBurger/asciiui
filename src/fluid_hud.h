@@ -23,10 +23,10 @@ typedef struct {
 
 void fluid_hud_init(FluidHudState *hud);
 
-/* Handles keyboard shortcuts, bottom toolbar clicks, and direct mouse stir/wall/pour input */
+/* Handles keyboard shortcuts, bottom toolbar clicks (ui_grid), and mouse stir/wall/pour (canvas_grid) */
 void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *settings,
-                            const AsciiGrid *grid, bool menu_is_open,
-                            bool hero_prompt_hovered, float dt);
+                            const AsciiGrid *canvas_grid, const AsciiGrid *ui_grid,
+                            bool menu_is_open, bool hero_prompt_hovered, float dt);
 
 /* Renders the slim Kernel Blueprint bottom toolbar + live 280Hz telemetry strip */
 void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,

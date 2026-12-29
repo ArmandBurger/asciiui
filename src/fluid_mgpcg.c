@@ -57,6 +57,7 @@ static void mg_apply_operator(const MgLevel *lvl, const float *x, float *ax)
     const uint8_t *active = lvl->active;
 
     const int n_threads = fluid_omp_threads(4);
+    (void)n_threads;
     #pragma omp parallel for schedule(static) num_threads(n_threads) if (nx * ny >= 65536)
     for (int j = 0; j < ny; j++) {
         const int row = j * nx;
@@ -88,6 +89,7 @@ static void mg_smooth_rbgs(MgLevel *lvl, int sweeps, const uint8_t *lcp_wall_adj
     float *x = lvl->x;
 
     const int n_threads = fluid_omp_threads(4);
+    (void)n_threads;
     if (nx * ny >= 65536) {
         #pragma omp parallel num_threads(n_threads)
         {
@@ -245,6 +247,7 @@ static void mg_vcycle(FluidSim *sim)
         mg_apply_operator(lvl, lvl->x, lvl->r);
 
         const int n_threads = fluid_omp_threads(4);
+        (void)n_threads;
         #pragma omp parallel for schedule(static) num_threads(n_threads) if (n >= 65536)
         for (int i = 0; i < n; i++) {
             lvl->r[i] = lvl->active[i] ? (lvl->b[i] - lvl->r[i]) : 0.0f;
@@ -284,6 +287,7 @@ static void mg_vcycle(FluidSim *sim)
         const int cnx = coarse->nx;
 
         const int n_threads = fluid_omp_threads(4);
+        (void)n_threads;
         #pragma omp parallel for schedule(static) num_threads(n_threads) if (fnx * lvl->ny >= 65536)
         for (int j = 0; j < lvl->ny; j++) {
             const int J = j / 2;
@@ -311,6 +315,7 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
 
     /* 1. Assemble level-0 variational cut-cell + ghost-fluid SPD Poisson system */
     const int n_threads = fluid_omp_threads(4);
+    (void)n_threads;
     int fluid_count = 0;
     #pragma omp parallel for schedule(static) reduction(+:fluid_count) num_threads(n_threads) if (n >= 65536)
     for (int j = 0; j < ny; j++) {

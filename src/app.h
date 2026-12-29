@@ -14,7 +14,8 @@
 typedef struct {
     AppSettings settings;
     AsciiRenderer renderer;
-    AsciiGrid grid;
+    AsciiGrid canvas_grid; /* Fluid simulation & backdrop (scaled by settings.cell_scale) */
+    AsciiGrid ui_grid;     /* Static-size UI layer: hero wordmark, HUD toolbar, menu overlay */
     FluidSim sim;
     FluidRenderState fluid_render;
     FluidHudState hud;
@@ -30,6 +31,7 @@ typedef struct {
     double last_rend_ms;
     double last_logo_sdf_time;
     float display_cell_scale;
+    float ui_cell_scale;
 
     int last_win_w;
     int last_win_h;

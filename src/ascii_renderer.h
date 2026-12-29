@@ -7,7 +7,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define ASCII_RENDERER_TEX_SLOTS 3
+/* 2 passes/frame (canvas + UI) x 3 frames in flight */
+#define ASCII_RENDERER_TEX_SLOTS 6
 
 typedef struct {
     Font font;

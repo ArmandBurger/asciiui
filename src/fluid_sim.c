@@ -594,6 +594,7 @@ static void extrapolate_velocities(FluidSim *sim)
 
     /* 2 passes of neighbor extrapolation into air around free surface */
     const int g_threads = fluid_omp_threads(4);
+    (void)g_threads;
     for (int pass = 0; pass < 2; pass++) {
         #pragma omp parallel for schedule(static) num_threads(g_threads) if (nx * ny >= 65536)
         for (int j = 1; j < ny - 1; j++) {
@@ -850,6 +851,8 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     /* 3. APIC Quadratic B-Spline P2G Transfer (Lock-free Red-Black Strip Parallel on High+ tiers) */
     const int p_threads = fluid_omp_threads(6);
     const int g_threads = fluid_omp_threads(4);
+    (void)p_threads;
+    (void)g_threads;
 
     if (n_p >= 18000 && ny >= 128) {
         int counts[FLUID_P2G_STRIPS];

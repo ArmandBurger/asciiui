@@ -130,7 +130,7 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
     const bool use_unicode = (settings->charset == CHARSET_UNICODE);
     const int cols = grid->cols;
     const int rows = grid->rows;
-    const int bottom_limit = settings->sim_hud_toolbar ? (rows - 1) : rows;
+    const int bottom_limit = rows;
     const int snx = sim->nx;
     const int sny = sim->ny;
     const int snxp = snx + 1;
