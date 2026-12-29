@@ -1,0 +1,7 @@
+build/
+build-*/
+compile_commands.json
+asciiui.cfg
+*.o
+*.out
+.DS_Store
