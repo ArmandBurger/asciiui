@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifndef ASCIIUI_VERSION
+#define ASCIIUI_VERSION "1.0.0"
+#endif
+
 enum {
     MAIN_ITEM_RESUME = 0,
     MAIN_ITEM_SIMULATION = 1,
@@ -748,7 +752,7 @@ static void draw_main_view(AsciiGrid *grid, CellRect pr, const MenuState *state,
     ascii_grid_put_str_decoded(grid, pr.x + 6, pr.y + 3, pr.w - 16,
                                "ASCIIUI :: COMMAND OVERLAY", state->view_decode, seed + 1u,
                                palette->text_primary, panel_bg, CELL_FLAG_NONE);
-    ascii_grid_put_str(grid, pr.x + pr.w - 8, pr.y + 3, "v0.3.0",
+    ascii_grid_put_str(grid, pr.x + pr.w - 8, pr.y + 3, "v" ASCIIUI_VERSION,
                        palette->text_muted, panel_bg, CELL_FLAG_NONE);
 
     ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 4, pr.w - 6, g, palette->stipple, panel_bg);

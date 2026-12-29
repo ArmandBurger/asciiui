@@ -73,6 +73,113 @@ build-wasm: subset-web-font
 		printf "%-28s %6d B gzip\n" "$f" "$(gzip -9 -c "$f" | wc -c)"; \
 	done
 
+# Portable x86_64 Linux Release build (no -march=native, stripped)
+build-linux-portable:
+	cmake -B build/linux-portable -DCMAKE_BUILD_TYPE=Release -DASCIIUI_PORTABLE=ON
+	cmake --build build/linux-portable -j
+	strip build/linux-portable/asciiui
+	ls -lh build/linux-portable/asciiui
+
+# Cross-compiled standalone Windows x86_64 Release build (MinGW-w64, static runtime)
+build-windows:
+	cmake -B build/windows -DCMAKE_BUILD_TYPE=Release -DASCIIUI_PORTABLE=ON \
+		-DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake
+	cmake --build build/windows -j
+	x86_64-w64-mingw32-strip build/windows/asciiui.exe
+	ls -lh build/windows/asciiui.exe
+
+# Package self-contained Linux, Windows, and WASM release bundles -> dist/release/
+package-release version="v1.0.0": build-linux-portable build-windows build-wasm
+	just package-bundles {{version}}
+
+# Assemble release archives from already-built Linux, Windows, and WASM outputs
+package-bundles version="v1.0.0":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	ver="{{version}}"
+	out="dist/release"
+	stage="build/release-stage"
+	rm -rf "$stage" "$out"
+	mkdir -p "$stage" "$out"
+
+	# 1. Linux x86_64 tarball
+	lin_dir="$stage/asciiui-${ver}-linux-x86_64"
+	mkdir -p "$lin_dir/assets/fonts"
+	cp build/linux-portable/asciiui "$lin_dir/asciiui"
+	chmod +x "$lin_dir/asciiui"
+	cp assets/fonts/JetBrainsMono-Regular.ttf "$lin_dir/assets/fonts/"
+	cat > "$lin_dir/README.txt" <<'EOF'
+	ASCIIUI — Linux x86_64 Release
+	==============================
+
+	Run:
+	  GOMP_SPINCOUNT=20000 ./asciiui
+	(or simply ./asciiui)
+
+	Controls:
+	  Tab / Esc       Open or close command overlay menu
+	  Left-drag       Stir water / paint solid walls (switch tools on bottom HUD)
+	  Right-drag      Erase painted walls
+	  Space           Pause / resume simulation
+	  R               Reset current fluid scene
+	  1-5             Switch fluid presets
+
+	Requirements:
+	  OpenGL 3.3 capable GPU + X11 (or XWayland) + libgomp1.
+	EOF
+	tar -C "$stage" -czf "$out/asciiui-${ver}-linux-x86_64.tar.gz" "asciiui-${ver}-linux-x86_64"
+
+	# 2. Windows x86_64 zip
+	win_dir="$stage/asciiui-${ver}-windows-x86_64"
+	mkdir -p "$win_dir/assets/fonts"
+	cp build/windows/asciiui.exe "$win_dir/asciiui.exe"
+	cp assets/fonts/JetBrainsMono-Regular.ttf "$win_dir/assets/fonts/"
+	cat > "$win_dir/README.txt" <<'EOF'
+	ASCIIUI — Windows x86_64 Release
+	================================
+
+	Run:
+	  Double-click asciiui.exe (keep the assets/ folder alongside asciiui.exe).
+
+	Controls:
+	  Tab / Esc       Open or close command overlay menu
+	  Left-drag       Stir water / paint solid walls (switch tools on bottom HUD)
+	  Right-drag      Erase painted walls
+	  Space           Pause / resume simulation
+	  R               Reset current fluid scene
+	  1-5             Switch fluid presets
+
+	Requirements:
+	  64-bit Windows with OpenGL 3.3 capable GPU drivers.
+	EOF
+	(cd "$stage" && zip -rq "../../$out/asciiui-${ver}-windows-x86_64.zip" "asciiui-${ver}-windows-x86_64")
+
+	# 3. WebAssembly (WebGL2) zip
+	wasm_dir="$stage/asciiui-${ver}-wasm"
+	mkdir -p "$wasm_dir"
+	cp dist/wasm/index.html dist/wasm/asciiui.js dist/wasm/asciiui.wasm "$wasm_dir/"
+	cat > "$wasm_dir/README.txt" <<'EOF'
+	ASCIIUI — WebAssembly (WebGL2) Release
+	======================================
+
+	Serve locally (browsers require HTTP for WebAssembly streaming):
+	  python3 -m http.server 8080
+	  # or: npx serve .
+
+	Then open http://localhost:8080 in any WebGL2-capable browser.
+	EOF
+	(cd "$stage" && zip -rq "../../$out/asciiui-${ver}-wasm.zip" "asciiui-${ver}-wasm")
+
+	# Checksums
+	(cd "$out" && sha256sum \
+		"asciiui-${ver}-linux-x86_64.tar.gz" \
+		"asciiui-${ver}-windows-x86_64.zip" \
+		"asciiui-${ver}-wasm.zip" > SHA256SUMS.txt)
+
+	echo "=== Release Bundles ($out/) ==="
+	ls -lh "$out/"
+	cat "$out/SHA256SUMS.txt"
+
 # Build and run native speed-optimized binary
 run: build-release
 	GOMP_SPINCOUNT=20000 ./build/release/asciiui

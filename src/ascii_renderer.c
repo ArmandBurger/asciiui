@@ -71,6 +71,29 @@ static Font load_ui_font(const int *codepoints, int cp_count, bool *out_custom)
         }
     }
 
+#ifndef PLATFORM_WEB
+    const char *app_dir = GetApplicationDirectory();
+    if (app_dir && app_dir[0] != '\0') {
+        static const char *const k_rel_paths[] = {
+            "assets/fonts/JetBrainsMono-Regular.ttf",
+            "../assets/fonts/JetBrainsMono-Regular.ttf",
+            "../../assets/fonts/JetBrainsMono-Regular.ttf"
+        };
+        for (size_t i = 0; i < sizeof(k_rel_paths) / sizeof(k_rel_paths[0]); i++) {
+            char full_path[1024];
+            snprintf(full_path, sizeof(full_path), "%s%s", app_dir, k_rel_paths[i]);
+            if (FileExists(full_path)) {
+                Font font = LoadFontEx(full_path, 48, codepoints, cp_count);
+                if (font.texture.id != 0) {
+                    SetTextureFilter(font.texture, TEXTURE_FILTER_BILINEAR);
+                    if (out_custom) *out_custom = true;
+                    return font;
+                }
+            }
+        }
+    }
+#endif
+
     if (out_custom) *out_custom = false;
     return GetFontDefault();
 }
