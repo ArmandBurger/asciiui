@@ -38,6 +38,9 @@ typedef struct {
     double last_resize_time;
     bool pending_aspect_sync;
     ThemeId last_synced_theme;
+
+    bool render_error_retry_hovered;
+    CellRect render_error_retry_rect;
 } App;
 
 bool app_init(App *app);

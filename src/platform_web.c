@@ -3,14 +3,19 @@
 
 #include <emscripten/emscripten.h>
 
-void platform_init_window(const AppSettings *settings, const char *title)
+bool platform_init_window(const AppSettings *settings, const char *title)
 {
     (void)settings;
     const int init_w = EM_ASM_INT({ return Math.max(320, Math.floor(window.innerWidth)); });
     const int init_h = EM_ASM_INT({ return Math.max(240, Math.floor(window.innerHeight)); });
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_VSYNC_HINT);
     InitWindow(init_w, init_h, title);
+    if (!IsWindowReady()) {
+        platform_notify_render_error();
+        return false;
+    }
     SetExitKey(KEY_NULL);
+    return true;
 }
 
 void platform_sync_window_flags(const AppSettings *settings)
@@ -58,6 +63,13 @@ void platform_notify_ready(void)
 {
     EM_ASM({
         if (window['__asciiuiReady']) window['__asciiuiReady']();
+    });
+}
+
+void platform_notify_render_error(void)
+{
+    EM_ASM({
+        if (window['__asciiuiRenderError']) window['__asciiuiRenderError']();
     });
 }
 

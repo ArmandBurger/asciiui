@@ -20,4 +20,9 @@ CellRect ascii_art_draw_hero(AsciiGrid *grid, const AppSettings *settings,
 /* Fills a cols x rows solid mask (1 = solid letter cell) matching the ASCIIUI hero wordmark */
 void ascii_art_fill_logo_mask(uint8_t *mask, int cols, int rows, CharsetMode charset);
 
+/* Draws the centered GPU/WebGL2 renderer failure notice and returns the [ RETRY ] button rect */
+CellRect ascii_art_draw_render_error(AsciiGrid *grid, const AppSettings *settings,
+                                     const ThemePalette *palette, const GlyphSet *glyphs,
+                                     bool retry_hovered);
+
 #endif /* ASCIIUI_ART_H */

@@ -3,7 +3,7 @@
 
 #include <stdio.h>
 
-void platform_init_window(const AppSettings *settings, const char *title)
+bool platform_init_window(const AppSettings *settings, const char *title)
 {
     unsigned int flags = FLAG_WINDOW_RESIZABLE |
                          FLAG_WINDOW_MAXIMIZED |
@@ -14,8 +14,13 @@ void platform_init_window(const AppSettings *settings, const char *title)
 
     SetConfigFlags(flags);
     InitWindow(1280, 720, title);
+    if (!IsWindowReady()) {
+        platform_notify_render_error();
+        return false;
+    }
     MaximizeWindow();
     SetExitKey(KEY_NULL);
+    return true;
 }
 
 void platform_sync_window_flags(const AppSettings *settings)
@@ -61,6 +66,31 @@ void platform_toggle_fullscreen(void)
 void platform_notify_ready(void)
 {
     /* No browser loader to dismiss on desktop */
+}
+
+void platform_notify_render_error(void)
+{
+    static const char k_notice[] =
+        "\n"
+        "╔══════════════════════════════════════════════════════════════╗\n"
+        "║  ASCIIUI // GPU RENDERER FAILED TO INITIALIZE                ║\n"
+        "╠══════════════════════════════════════════════════════════════╣\n"
+        "║ * STATUS : ERR_RENDER_FAULT                                  ║\n"
+        "║                                                              ║\n"
+        "║ * This program is fine. GPU / WebGL2 is unavailable on your  ║\n"
+        "║   system.                                                    ║\n"
+        "║                                                              ║\n"
+        "║ * Probable causes:                                           ║\n"
+        "║   ├── Hardware acceleration is disabled in your browser      ║\n"
+        "║   ├── WebGL2 / OpenGL 3.3 is blocked by an extension or OS   ║\n"
+        "║   ├── Missing, outdated, or broken GPU drivers               ║\n"
+        "║   └── You are trying to run this on a potato                 ║\n"
+        "║                                                              ║\n"
+        "║ * Enable GPU acceleration or update your drivers and retry.  ║\n"
+        "╠══════════════════════════════════════════════════════════════╣\n"
+        "║  [ RETRY ]                                 ERR_RENDER_FAULT  ║\n"
+        "╚══════════════════════════════════════════════════════════════╝\n";
+    fputs(k_notice, stderr);
 }
 
 void platform_compute_backdrop(BackdropMode mode, float menu_progress,

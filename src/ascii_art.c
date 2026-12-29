@@ -184,3 +184,109 @@ void ascii_art_fill_logo_mask(uint8_t *mask, int cols, int rows, CharsetMode cha
         }
     }
 }
+
+CellRect ascii_art_draw_render_error(AsciiGrid *grid, const AppSettings *settings,
+                                     const ThemePalette *palette, const GlyphSet *glyphs,
+                                     bool retry_hovered)
+{
+    CellRect retry_rect = { 0, 0, 0, 0 };
+    if (!grid || !settings || !palette || !glyphs) return retry_rect;
+
+    const int target_w = 64;
+    const int target_h = 18;
+    int pw = (grid->cols - 2 < target_w) ? (grid->cols - 2) : target_w;
+    int ph = (grid->rows - 2 < target_h) ? (grid->rows - 2) : target_h;
+    if (pw < 28) pw = grid->cols;
+    if (ph < 12) ph = grid->rows;
+
+    const int px = (grid->cols - pw) / 2;
+    const int py = (grid->rows - ph) / 2;
+    const Color bg = palette->panel_bg;
+    const int inner_w = pw - 4;
+
+    Color shadow_bg = palette->shadow;
+    shadow_bg.a = 180;
+    ascii_grid_draw_stipple_shadow(grid, px, py, pw, ph, glyphs, palette->stipple, shadow_bg);
+
+    ascii_grid_fill_rect(grid, px, py, pw, ph, ' ', palette->text_primary, bg, CELL_FLAG_NONE);
+    ascii_grid_draw_box(grid, px, py, pw, ph, glyphs, true, palette->border, bg, CELL_FLAG_NONE);
+
+    /* Title bar */
+    ascii_grid_fill_rect(grid, px + 1, py + 1, pw - 2, 1, ' ',
+                         palette->accent_text, palette->accent, CELL_FLAG_NONE);
+    ascii_grid_put_str_clipped(grid, px + 3, py + 1, pw - 6,
+                               "ASCIIUI // GPU RENDERER FAILED TO INITIALIZE",
+                               palette->accent_text, palette->accent, CELL_FLAG_NONE);
+
+    const bool use_unicode = (settings->charset == CHARSET_UNICODE);
+    const int d_tl = use_unicode ? 0x2560 : glyphs->t_left;
+    const int d_tr = use_unicode ? 0x2563 : glyphs->t_right;
+    ascii_grid_set(grid, px, py + 2, d_tl, palette->border, bg, CELL_FLAG_NONE);
+    ascii_grid_draw_hline(grid, px + 1, py + 2, pw - 2, glyphs->d_h, palette->border, bg, CELL_FLAG_NONE);
+    ascii_grid_set(grid, px + pw - 1, py + 2, d_tr, palette->border, bg, CELL_FLAG_NONE);
+
+    static const char *const k_body[] = {
+        "STATUS : ERR_RENDER_FAULT",
+        "",
+        "This program is fine. GPU / WebGL2 is unavailable on your",
+        "system.",
+        "",
+        "Probable causes:",
+        "  Hardware acceleration is disabled in your browser",
+        "  WebGL2 / OpenGL 3.3 is blocked by an extension or OS",
+        "  Missing, outdated, or broken GPU drivers",
+        "  You are trying to run this on a potato",
+        "",
+        "Enable GPU acceleration or update your drivers and retry."
+    };
+    const int line_count = (int)(sizeof(k_body) / sizeof(k_body[0]));
+    const int max_body_rows = ph - 6;
+
+    for (int i = 0; i < line_count && i < max_body_rows; i++) {
+        const int ry = py + 3 + i;
+        if (i == 0 || i == 2 || i == 5 || i == 11) {
+            ascii_grid_set(grid, px + 2, ry, glyphs->gutter, palette->text_muted, bg, CELL_FLAG_NONE);
+            ascii_grid_put_str_clipped(grid, px + 4, ry, inner_w - 2,
+                                       k_body[i], palette->text_primary, bg, CELL_FLAG_NONE);
+        } else if (i == 3) {
+            ascii_grid_put_str_clipped(grid, px + 4, ry, inner_w - 2,
+                                       k_body[i], palette->text_primary, bg, CELL_FLAG_NONE);
+        } else if (i >= 6 && i <= 9) {
+            const int branch = (i == 9) ? glyphs->last_branch : glyphs->branch;
+            ascii_grid_set(grid, px + 4, ry, branch, palette->text_muted, bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, px + 5, ry, glyphs->h, palette->text_muted, bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, px + 6, ry, glyphs->h, palette->text_muted, bg, CELL_FLAG_NONE);
+            ascii_grid_put_str_clipped(grid, px + 8, ry, inner_w - 6,
+                                       k_body[i] + 2, palette->text_primary, bg, CELL_FLAG_NONE);
+        }
+    }
+
+    /* Footer divider & bar */
+    const int div_y = py + ph - 3;
+    const int foot_y = py + ph - 2;
+    ascii_grid_set(grid, px, div_y, d_tl, palette->border, bg, CELL_FLAG_NONE);
+    ascii_grid_draw_hline(grid, px + 1, div_y, pw - 2, glyphs->d_h, palette->border, bg, CELL_FLAG_NONE);
+    ascii_grid_set(grid, px + pw - 1, div_y, d_tr, palette->border, bg, CELL_FLAG_NONE);
+
+    ascii_grid_fill_rect(grid, px + 1, foot_y, pw - 2, 1, ' ',
+                         palette->accent_text, palette->accent, CELL_FLAG_NONE);
+
+    const char *retry_label = "[ RETRY ]";
+    const int retry_w = 9;
+    const Color r_fg = retry_hovered ? palette->accent : palette->accent_text;
+    const Color r_bg = retry_hovered ? palette->panel_bg : palette->accent;
+    ascii_grid_put_str(grid, px + 3, foot_y, retry_label, r_fg, r_bg, CELL_FLAG_NONE);
+
+    const char *tag = "ERR_RENDER_FAULT";
+    const int tag_w = 16;
+    if (pw - 5 - tag_w > retry_w + 2) {
+        ascii_grid_put_str(grid, px + pw - 3 - tag_w, foot_y, tag,
+                           palette->accent_text, palette->accent, CELL_FLAG_NONE);
+    }
+
+    retry_rect.x = px + 3;
+    retry_rect.y = foot_y;
+    retry_rect.w = retry_w;
+    retry_rect.h = 1;
+    return retry_rect;
+}

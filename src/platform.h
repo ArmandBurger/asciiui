@@ -11,13 +11,14 @@ typedef void (*PlatformFrameFn)(void *ctx);
 typedef bool (*PlatformShouldExitFn)(void *ctx);
 
 /* Window lifecycle & platform capabilities */
-void platform_init_window(const AppSettings *settings, const char *title);
+bool platform_init_window(const AppSettings *settings, const char *title);
 void platform_sync_window_flags(const AppSettings *settings);
 void platform_set_vsync(bool enabled);
 void platform_sync_viewport(void);
 void platform_sync_page_bg(Color bg);
 void platform_toggle_fullscreen(void);
 void platform_notify_ready(void);
+void platform_notify_render_error(void);
 
 /* Platform-aware backdrop computation */
 void platform_compute_backdrop(BackdropMode mode, float menu_progress,

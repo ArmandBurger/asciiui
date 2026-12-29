@@ -38,8 +38,10 @@
     transition: opacity 0.25s ease;
     pointer-events: none;
   }
-  #loader.hidden {
+  #loader.hidden,
+  #render-error.hidden {
     opacity: 0;
+    display: none;
   }
   #loader pre {
     margin: 0;
@@ -54,6 +56,46 @@
   #loader .acc {
     color: #f2f2ee;
   }
+  #render-error {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: #0e0e0e;
+    z-index: 20;
+  }
+  #render-error pre {
+    margin: 0;
+    padding: 0;
+    font-size: clamp(10px, 1.45vw, 15px);
+    line-height: 1.35;
+    background: #121212;
+    color: #fafaf8;
+    box-shadow: 8px 8px 0 rgba(242, 242, 238, 0.22);
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  #render-error .inv {
+    background: #f2f2ee;
+    color: #101010;
+  }
+  #render-error .dim {
+    color: #8c8c88;
+  }
+  #render-error button {
+    all: unset;
+    cursor: pointer;
+    background: #f2f2ee;
+    color: #101010;
+  }
+  #render-error button:hover,
+  #render-error button:focus-visible {
+    background: #121212;
+    color: #fafaf8;
+    outline: 1px solid #f2f2ee;
+  }
 </style>
 </head>
 <body>
@@ -63,12 +105,62 @@
 *  loading fluid engine...
 <span class="acc">+-------------------------+</span></pre>
 </div>
+<div id="render-error" class="hidden" role="alert">
+<pre>╔══════════════════════════════════════════════════════════════╗
+║<span class="inv">  ASCIIUI // GPU RENDERER FAILED TO INITIALIZE                </span>║
+╠══════════════════════════════════════════════════════════════╣
+║ <span class="dim">*</span> STATUS : ERR_RENDER_FAULT                                  ║
+║                                                              ║
+║ <span class="dim">*</span> This program is fine. GPU / WebGL2 is unavailable on your  ║
+║   system.                                                    ║
+║                                                              ║
+║ <span class="dim">*</span> Probable causes:                                           ║
+║   ├── Hardware acceleration is disabled in your browser      ║
+║   ├── WebGL2 / OpenGL 3.3 is blocked by an extension or OS   ║
+║   ├── Missing, outdated, or broken GPU drivers               ║
+║   └── You are trying to run this on a potato                 ║
+║                                                              ║
+║ <span class="dim">*</span> Enable GPU acceleration or update your drivers and retry.  ║
+╠══════════════════════════════════════════════════════════════╣
+║<span class="inv">  <button id="retry-btn" type="button">[ RETRY ]</button>                                 ERR_RENDER_FAULT  </span>║
+╚══════════════════════════════════════════════════════════════╝</pre>
+</div>
 <script>
 (function () {
   var canvas = document.getElementById('canvas');
   var loader = document.getElementById('loader');
+  var errBox = document.getElementById('render-error');
+  var retryBtn = document.getElementById('retry-btn');
+  var isReady = false;
+
+  function showRenderError() {
+    if (loader) loader.classList.add('hidden');
+    if (errBox) errBox.classList.remove('hidden');
+  }
+
+  function hasWebGL2() {
+    try {
+      var probe = document.createElement('canvas');
+      var gl = probe.getContext('webgl2');
+      if (!gl) return false;
+      var ext = gl.getExtension('WEBGL_lose_context');
+      if (ext) ext.loseContext();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  if (retryBtn) {
+    retryBtn.addEventListener('click', function () {
+      window.location.reload();
+    });
+  }
+
+  window.__asciiuiRenderError = showRenderError;
 
   window.__asciiuiReady = function () {
+    isReady = true;
     if (!loader) return;
     loader.classList.add('hidden');
     setTimeout(function () {
@@ -76,6 +168,11 @@
     }, 300);
     canvas.focus();
   };
+
+  canvas.addEventListener('webglcontextlost', function (e) {
+    e.preventDefault();
+    showRenderError();
+  }, false);
 
   /* Keep keyboard & zoom shortcuts inside the ASCII canvas */
   window.addEventListener('keydown', function (e) {
@@ -92,8 +189,17 @@
     canvas.focus();
   });
 
+  var webgl2Ok = hasWebGL2();
+  if (!webgl2Ok) {
+    showRenderError();
+  }
+
   window.Module = {
     canvas: canvas,
+    noInitialRun: !webgl2Ok,
+    onAbort: function () {
+      if (!isReady) showRenderError();
+    },
     printErr: function (text) {
       if (console && console.error) console.error(text);
     }

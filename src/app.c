@@ -229,11 +229,16 @@ bool app_init(App *app)
     settings_set_defaults(&app->settings);
     load_settings(&app->settings);
 
-    platform_init_window(&app->settings, "asciiui");
+    if (!platform_init_window(&app->settings, "asciiui")) {
+        return false;
+    }
 
     ascii_grid_init(&app->canvas_grid);
     ascii_grid_init(&app->ui_grid);
     ascii_renderer_init(&app->renderer);
+    if (!app->renderer.gpu_ready) {
+        platform_notify_render_error();
+    }
 
     if (!fluid_sim_init_aspect(&app->sim, app->settings.sim_quality, current_viewport_aspect())) {
         return false;
@@ -258,8 +263,45 @@ bool app_init(App *app)
     app->last_synced_theme = app->settings.theme;
 
     platform_sync_page_bg(theme_get_palette(app->settings.theme)->scrim_bg);
-    platform_notify_ready();
+    if (app->renderer.gpu_ready) {
+        platform_notify_ready();
+    }
     return true;
+}
+
+static void render_gpu_error_frame(App *app)
+{
+    const ThemePalette *palette = theme_get_palette(app->settings.theme);
+    const GlyphSet *glyphs = theme_get_glyphs(app->settings.charset);
+
+    int mc = -1, mr = -1;
+    const bool on_grid = ascii_grid_screen_to_cell(&app->ui_grid, GetMousePosition(), &mc, &mr);
+    app->render_error_retry_hovered = on_grid &&
+        util_cell_in_rect(mc, mr, app->render_error_retry_rect);
+
+    if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_Q)) {
+        app->menu.should_exit = true;
+        return;
+    }
+    if (IsKeyPressed(KEY_R) ||
+        (app->render_error_retry_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) {
+        ascii_renderer_free(&app->renderer);
+        ascii_renderer_init(&app->renderer);
+        if (app->renderer.gpu_ready) {
+            platform_notify_ready();
+            return;
+        }
+        platform_notify_render_error();
+    }
+
+    ascii_grid_clear(&app->ui_grid, BLANK);
+    app->render_error_retry_rect = ascii_art_draw_render_error(
+        &app->ui_grid, &app->settings, palette, glyphs, app->render_error_retry_hovered);
+
+    BeginDrawing();
+    ClearBackground(palette->scrim_bg);
+    ascii_renderer_draw(&app->renderer, &app->ui_grid, app->ui_cell_scale, 0, palette->shadow);
+    EndDrawing();
 }
 
 void app_frame(void *ctx)
@@ -273,6 +315,11 @@ void app_frame(void *ctx)
     const double time_sec = GetTime();
 
     update_viewport_and_grid(app, dt, time_sec);
+
+    if (!app->renderer.gpu_ready) {
+        render_gpu_error_frame(app);
+        return;
+    }
 
     menu_ui_update(&app->menu, &app->settings, &app->ui_grid, dt);
     fluid_hud_handle_input(&app->hud, &app->sim, &app->settings,
