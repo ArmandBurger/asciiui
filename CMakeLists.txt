@@ -105,6 +105,16 @@ target_compile_definitions(asciiui PRIVATE ASCIIUI_VERSION="${PROJECT_VERSION}")
 target_link_libraries(asciiui PRIVATE raylib)
 
 if(EMSCRIPTEN)
+    # Per-file speed optimization + WebAssembly 128-bit SIMD for hot simulation/render loops,
+    # while keeping raylib & UI files at -Oz for minimal bundle size.
+    set_source_files_properties(
+        src/fluid_sim.c
+        src/fluid_mgpcg.c
+        src/rigid_letters.c
+        src/fluid_render.c
+        PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-msimd128;-fno-lto"
+    )
+
     target_compile_definitions(asciiui PRIVATE PLATFORM_WEB)
     target_compile_options(asciiui PRIVATE -Wall -Wextra -Wshadow -Oz -flto -ffast-math)
 
@@ -118,6 +128,7 @@ if(EMSCRIPTEN)
     target_link_options(asciiui PRIVATE
         -Oz
         -flto
+        -msimd128
         --closure=1
         -sUSE_WEBGL2=1
         -sMIN_WEBGL_VERSION=2

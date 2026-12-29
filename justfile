@@ -62,7 +62,7 @@ build-wasm: subset-web-font
 		wasm-opt -Oz \
 			--enable-bulk-memory --enable-nontrapping-float-to-int \
 			--enable-sign-ext --enable-mutable-globals \
-			--enable-multivalue --enable-reference-types \
+			--enable-multivalue --enable-reference-types --enable-simd \
 			--strip-debug --strip-producers --converge \
 			dist/wasm/asciiui.wasm -o dist/wasm/asciiui.wasm; \
 	fi; \

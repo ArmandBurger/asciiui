@@ -10,6 +10,15 @@
 #include <omp.h>
 #endif
 
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
+static inline float fast_hypot(float x, float y)
+{
+    return sqrtf(x * x + y * y);
+}
+
 static inline float clampf_val(float v, float lo, float hi)
 {
     if (v < lo) return lo;
@@ -237,15 +246,16 @@ bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
 
     sim->strip_indices = (int *)malloc(n_p * sizeof(int));
 
-    sim->u = (float *)calloc(n_u, sizeof(float));
-    sim->u_w = (float *)calloc(n_u, sizeof(float));
-    sim->u_theta = (float *)calloc(n_u, sizeof(float));
-    sim->u_valid = (uint8_t *)calloc(n_u, sizeof(uint8_t));
+    /* +4 float tail padding guarantees 4-wide SIMD loads at the last cell stay in-bounds */
+    sim->u = (float *)calloc(n_u + 4, sizeof(float));
+    sim->u_w = (float *)calloc(n_u + 4, sizeof(float));
+    sim->u_theta = (float *)calloc(n_u + 4, sizeof(float));
+    sim->u_valid = (uint8_t *)calloc(n_u + 4, sizeof(uint8_t));
 
-    sim->v = (float *)calloc(n_v, sizeof(float));
-    sim->v_w = (float *)calloc(n_v, sizeof(float));
-    sim->v_theta = (float *)calloc(n_v, sizeof(float));
-    sim->v_valid = (uint8_t *)calloc(n_v, sizeof(uint8_t));
+    sim->v = (float *)calloc(n_v + 4, sizeof(float));
+    sim->v_w = (float *)calloc(n_v + 4, sizeof(float));
+    sim->v_theta = (float *)calloc(n_v + 4, sizeof(float));
+    sim->v_valid = (uint8_t *)calloc(n_v + 4, sizeof(uint8_t));
 
     sim->user_wall_sdf = (float *)malloc(n_cells * sizeof(float));
     sim->logo_sdf = (float *)malloc(n_cells * sizeof(float));
@@ -263,6 +273,7 @@ bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
     sim->pcg_z = (float *)calloc(n_cells, sizeof(float));
     sim->pcg_p = (float *)calloc(n_cells, sizeof(float));
     sim->pcg_ap = (float *)calloc(n_cells, sizeof(float));
+    sim->pcg_b0 = (float *)calloc(n_cells, sizeof(float));
     sim->cell_type = (uint8_t *)calloc(n_cells, sizeof(uint8_t));
     sim->wall_adj = (uint8_t *)calloc(n_cells, sizeof(uint8_t));
 
@@ -276,7 +287,7 @@ bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
         !sim->solid_sdf || !sim->node_sdf ||
         !sim->liquid_phi || !sim->density || !sim->pressure || !sim->vorticity ||
         !sim->impact_foam ||
-        !sim->pcg_r || !sim->pcg_z || !sim->pcg_p || !sim->pcg_ap ||
+        !sim->pcg_r || !sim->pcg_z || !sim->pcg_p || !sim->pcg_ap || !sim->pcg_b0 ||
         !sim->cell_type || !sim->wall_adj) {
         fluid_sim_free(sim);
         return false;
@@ -353,6 +364,7 @@ void fluid_sim_free(FluidSim *sim)
     free(sim->pcg_z);
     free(sim->pcg_p);
     free(sim->pcg_ap);
+    free(sim->pcg_b0);
     free(sim->cell_type);
     free(sim->wall_adj);
 
@@ -722,6 +734,7 @@ void fluid_sim_load_preset(FluidSim *sim, SimPreset preset)
 
     rigid_world_rasterize_sdf(&sim->letters, sim->nx, sim->ny,
                               sim->rigid_sdf, sim->rigid_vx, sim->rigid_vy);
+    sim->letters.geometry_dirty = false;
     rebuild_solid_geometry(sim);
 
     /* 2. Fill water volumes around spawned bodies */
@@ -805,7 +818,7 @@ void fluid_sim_paint_wall(FluidSim *sim, float gx, float gy, float radius, bool 
         const float cy = (float)j + 0.5f;
         for (int i = x0; i <= x1; i++) {
             const float cx = (float)i + 0.5f;
-            const float dist = hypotf(cx - gx, cy - gy) - radius;
+            const float dist = fast_hypot(cx - gx, cy - gy) - radius;
             const int idx = j * sim->nx + i;
             if (erase) {
                 const float inv = -dist;
@@ -918,10 +931,11 @@ static void resolve_particle_solid_sdf(const FluidSim *sim, float *x, float *y, 
     if (phi < 0.08f) {
         float gx = (1.0f - fy) * (s10 - s00) + fy * (s11 - s01);
         float gy = (1.0f - fx) * (s01 - s00) + fx * (s11 - s10);
-        const float glen = hypotf(gx, gy);
-        if (glen > 1e-5f) {
-            gx /= glen;
-            gy /= glen;
+        const float glen2 = gx * gx + gy * gy;
+        if (glen2 > 1e-10f) {
+            const float inv_g = 1.0f / sqrtf(glen2);
+            gx *= inv_g;
+            gy *= inv_g;
             const float push = (0.08f - phi);
             *x = clampf_val(*x + gx * push, 1.55f, (float)nx - 1.55f);
             *y = clampf_val(*y + gy * push, 1.55f, (float)ny - 1.55f);
@@ -946,10 +960,11 @@ static void resolve_particle_solid_sdf(const FluidSim *sim, float *x, float *y, 
                     *vy += (svy - *vy) * 0.08f;
                 }
                 const float max_v = (float)nx * 0.85f;
-                const float sp = hypotf(*vx, *vy);
-                if (sp > max_v) {
-                    *vx *= max_v / sp;
-                    *vy *= max_v / sp;
+                const float sp2 = (*vx) * (*vx) + (*vy) * (*vy);
+                if (sp2 > max_v * max_v) {
+                    const float inv_sp = max_v / sqrtf(sp2);
+                    *vx *= inv_sp;
+                    *vy *= inv_sp;
                 }
             }
         }
@@ -1171,17 +1186,19 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
 
     /* 0. Decay impact foam & step dynamic rigid physics letters */
     const float foam_decay = expf(-dt * 7.5f);
+    float *restrict foam_arr = sim->impact_foam;
     for (int i = 0; i < n_cells; i++) {
-        sim->impact_foam[i] *= foam_decay;
-        if (sim->impact_foam[i] < 0.01f) sim->impact_foam[i] = 0.0f;
+        const float fv = foam_arr[i] * foam_decay;
+        foam_arr[i] = (fv >= 0.01f) ? fv : 0.0f;
     }
 
+    bool letters_moved = false;
     if (sim->letters.count > 0) {
-        rigid_world_step(&sim->letters, nx, ny,
-                         sim->density, sim->u, sim->v,
-                         sim->solid_sdf, sim->user_wall_sdf,
-                         sim->impact_foam,
-                         &gfield, dt);
+        letters_moved = rigid_world_step(&sim->letters, nx, ny,
+                                         sim->density, sim->u, sim->v,
+                                         sim->solid_sdf, sim->user_wall_sdf,
+                                         sim->impact_foam,
+                                         &gfield, dt);
         if (sim->grav_letter_idx >= 0 &&
             sim->letters.items[sim->grav_letter_idx].active) {
             sim->grav_point_x = sim->letters.items[sim->grav_letter_idx].x;
@@ -1189,8 +1206,12 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
             gfield.point_x = sim->grav_point_x;
             gfield.point_y = sim->grav_point_y;
         }
+    }
+
+    if (letters_moved || sim->letters.geometry_dirty) {
         rigid_world_rasterize_sdf(&sim->letters, nx, ny,
                                   sim->rigid_sdf, sim->rigid_vx, sim->rigid_vy);
+        sim->letters.geometry_dirty = false;
         sim->solid_dirty = true;
     }
 
@@ -1541,8 +1562,9 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
             if (near_air || sim->solid_sdf[idx] < 1.6f) {
                 const float cu = 0.5f * (sim->u[j * nxp + i] + sim->u[j * nxp + i + 1]);
                 const float cv = 0.5f * (sim->v[j * nx + i] + sim->v[(j + 1) * nx + i]);
-                const float cspd = hypotf(cu, cv);
-                if (cspd > splash_thresh) {
+                const float cspd2 = cu * cu + cv * cv;
+                if (cspd2 > splash_thresh * splash_thresh) {
+                    const float cspd = sqrtf(cspd2);
                     const float f = clampf_val((cspd - splash_thresh) / (splash_thresh * 1.15f), 0.0f, 1.0f);
                     if (f > sim->impact_foam[idx]) sim->impact_foam[idx] = f;
                 }
@@ -1553,6 +1575,8 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     /* 8. Fused APIC G2P Transfer + Advection + SDF Collision + Density Relaxation */
     const float visc_damp = fmaxf(0.5f, 1.0f - ((float)settings->sim_viscosity * 0.04f) * dt);
     const float max_speed = (float)nx * 1.15f;
+    const float *restrict u_grid = sim->u;
+    const float *restrict v_grid = sim->v;
 
     #pragma omp parallel for schedule(static) num_threads(p_threads) if (n_p >= 18000)
     for (int p = 0; p < n_p; p++) {
@@ -1562,7 +1586,7 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
         float new_vx = 0.0f, new_vy = 0.0f;
         float nc00 = 0.0f, nc01 = 0.0f, nc10 = 0.0f, nc11 = 0.0f;
 
-        /* Gather u & affine row 0 (branchless 3x3) */
+        /* Gather u & affine row 0 (branchless 3x3; explicit 4-lane Wasm SIMD when enabled) */
         {
             const float qx = px;
             const float qy = py - 0.5f;
@@ -1574,22 +1598,49 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
             const float wx0 = 0.5f * (1.5f - fx) * (1.5f - fx);
             const float wx1 = 0.75f - (fx - 1.0f) * (fx - 1.0f);
             const float wx2 = 0.5f * (fx - 0.5f) * (fx - 0.5f);
-            const float wy[3] = {
-                0.5f * (1.5f - fy) * (1.5f - fy),
-                0.75f - (fy - 1.0f) * (fy - 1.0f),
-                0.5f * (fy - 0.5f) * (fy - 0.5f)
-            };
+            const float wy0 = 0.5f * (1.5f - fy) * (1.5f - fy);
+            const float wy1 = 0.75f - (fy - 1.0f) * (fy - 1.0f);
+            const float wy2 = 0.5f * (fy - 0.5f) * (fy - 0.5f);
             const float dx0 = -fx;
             const float dx1 = 1.0f - fx;
             const float dx2 = 2.0f - fx;
 
+#if defined(__wasm_simd128__)
+            const v128_t v_wx = wasm_f32x4_make(wx0, wx1, wx2, 0.0f);
+            const v128_t v_dx = wasm_f32x4_make(dx0, dx1, dx2, 0.0f);
+            const int row0 = by * nxp + bx;
+            const v128_t u0 = wasm_v128_load(&u_grid[row0]);
+            const v128_t u1 = wasm_v128_load(&u_grid[row0 + nxp]);
+            const v128_t u2 = wasm_v128_load(&u_grid[row0 + 2 * nxp]);
+
+            const v128_t vy0 = wasm_f32x4_splat(wy0);
+            const v128_t vy1 = wasm_f32x4_splat(wy1);
+            const v128_t vy2 = wasm_f32x4_splat(wy2);
+
+            const v128_t wsum_y = wasm_f32x4_add(
+                wasm_f32x4_add(wasm_f32x4_mul(u0, vy0), wasm_f32x4_mul(u1, vy1)),
+                wasm_f32x4_mul(u2, vy2));
+            const v128_t w_u = wasm_f32x4_mul(wsum_y, v_wx);
+            const v128_t w_udx = wasm_f32x4_mul(w_u, v_dx);
+
+            const v128_t wsum_dy = wasm_f32x4_add(
+                wasm_f32x4_add(wasm_f32x4_mul(u0, wasm_f32x4_splat(wy0 * (-fy))),
+                               wasm_f32x4_mul(u1, wasm_f32x4_splat(wy1 * (1.0f - fy)))),
+                wasm_f32x4_mul(u2, wasm_f32x4_splat(wy2 * (2.0f - fy))));
+            const v128_t w_udy = wasm_f32x4_mul(wsum_dy, v_wx);
+
+            new_vx = wasm_f32x4_extract_lane(w_u, 0) + wasm_f32x4_extract_lane(w_u, 1) + wasm_f32x4_extract_lane(w_u, 2);
+            nc00 = 4.0f * (wasm_f32x4_extract_lane(w_udx, 0) + wasm_f32x4_extract_lane(w_udx, 1) + wasm_f32x4_extract_lane(w_udx, 2));
+            nc01 = 4.0f * (wasm_f32x4_extract_lane(w_udy, 0) + wasm_f32x4_extract_lane(w_udy, 1) + wasm_f32x4_extract_lane(w_udy, 2));
+#else
+            const float wy[3] = { wy0, wy1, wy2 };
             for (int oy = 0; oy < 3; oy++) {
                 const float wyv = wy[oy];
                 const float dy = (float)oy - fy;
                 const int idx = (by + oy) * nxp + bx;
-                const float w0 = wx0 * wyv * sim->u[idx + 0];
-                const float w1 = wx1 * wyv * sim->u[idx + 1];
-                const float w2 = wx2 * wyv * sim->u[idx + 2];
+                const float w0 = wx0 * wyv * u_grid[idx + 0];
+                const float w1 = wx1 * wyv * u_grid[idx + 1];
+                const float w2 = wx2 * wyv * u_grid[idx + 2];
                 const float row_sum = w0 + w1 + w2;
                 new_vx += row_sum;
                 nc00 += w0 * dx0 + w1 * dx1 + w2 * dx2;
@@ -1597,9 +1648,10 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
             }
             nc00 *= 4.0f;
             nc01 *= 4.0f;
+#endif
         }
 
-        /* Gather v & affine row 1 (branchless 3x3) */
+        /* Gather v & affine row 1 (branchless 3x3; explicit 4-lane Wasm SIMD when enabled) */
         {
             const float qx = px - 0.5f;
             const float qy = py;
@@ -1611,22 +1663,49 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
             const float wx0 = 0.5f * (1.5f - fx) * (1.5f - fx);
             const float wx1 = 0.75f - (fx - 1.0f) * (fx - 1.0f);
             const float wx2 = 0.5f * (fx - 0.5f) * (fx - 0.5f);
-            const float wy[3] = {
-                0.5f * (1.5f - fy) * (1.5f - fy),
-                0.75f - (fy - 1.0f) * (fy - 1.0f),
-                0.5f * (fy - 0.5f) * (fy - 0.5f)
-            };
+            const float wy0 = 0.5f * (1.5f - fy) * (1.5f - fy);
+            const float wy1 = 0.75f - (fy - 1.0f) * (fy - 1.0f);
+            const float wy2 = 0.5f * (fy - 0.5f) * (fy - 0.5f);
             const float dx0 = -fx;
             const float dx1 = 1.0f - fx;
             const float dx2 = 2.0f - fx;
 
+#if defined(__wasm_simd128__)
+            const v128_t v_wx = wasm_f32x4_make(wx0, wx1, wx2, 0.0f);
+            const v128_t v_dx = wasm_f32x4_make(dx0, dx1, dx2, 0.0f);
+            const int row0 = by * nx + bx;
+            const v128_t v0 = wasm_v128_load(&v_grid[row0]);
+            const v128_t v1 = wasm_v128_load(&v_grid[row0 + nx]);
+            const v128_t v2 = wasm_v128_load(&v_grid[row0 + 2 * nx]);
+
+            const v128_t vy0 = wasm_f32x4_splat(wy0);
+            const v128_t vy1 = wasm_f32x4_splat(wy1);
+            const v128_t vy2 = wasm_f32x4_splat(wy2);
+
+            const v128_t wsum_y = wasm_f32x4_add(
+                wasm_f32x4_add(wasm_f32x4_mul(v0, vy0), wasm_f32x4_mul(v1, vy1)),
+                wasm_f32x4_mul(v2, vy2));
+            const v128_t w_v = wasm_f32x4_mul(wsum_y, v_wx);
+            const v128_t w_vdx = wasm_f32x4_mul(w_v, v_dx);
+
+            const v128_t wsum_dy = wasm_f32x4_add(
+                wasm_f32x4_add(wasm_f32x4_mul(v0, wasm_f32x4_splat(wy0 * (-fy))),
+                               wasm_f32x4_mul(v1, wasm_f32x4_splat(wy1 * (1.0f - fy)))),
+                wasm_f32x4_mul(v2, wasm_f32x4_splat(wy2 * (2.0f - fy))));
+            const v128_t w_vdy = wasm_f32x4_mul(wsum_dy, v_wx);
+
+            new_vy = wasm_f32x4_extract_lane(w_v, 0) + wasm_f32x4_extract_lane(w_v, 1) + wasm_f32x4_extract_lane(w_v, 2);
+            nc10 = 4.0f * (wasm_f32x4_extract_lane(w_vdx, 0) + wasm_f32x4_extract_lane(w_vdx, 1) + wasm_f32x4_extract_lane(w_vdx, 2));
+            nc11 = 4.0f * (wasm_f32x4_extract_lane(w_vdy, 0) + wasm_f32x4_extract_lane(w_vdy, 1) + wasm_f32x4_extract_lane(w_vdy, 2));
+#else
+            const float wy[3] = { wy0, wy1, wy2 };
             for (int oy = 0; oy < 3; oy++) {
                 const float wyv = wy[oy];
                 const float dy = (float)oy - fy;
                 const int idx = (by + oy) * nx + bx;
-                const float w0 = wx0 * wyv * sim->v[idx + 0];
-                const float w1 = wx1 * wyv * sim->v[idx + 1];
-                const float w2 = wx2 * wyv * sim->v[idx + 2];
+                const float w0 = wx0 * wyv * v_grid[idx + 0];
+                const float w1 = wx1 * wyv * v_grid[idx + 1];
+                const float w2 = wx2 * wyv * v_grid[idx + 2];
                 const float row_sum = w0 + w1 + w2;
                 new_vy += row_sum;
                 nc10 += w0 * dx0 + w1 * dx1 + w2 * dx2;
@@ -1634,6 +1713,7 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
             }
             nc10 *= 4.0f;
             nc11 *= 4.0f;
+#endif
         }
 
         new_vx = clampf_val(new_vx * visc_damp, -max_speed, max_speed);

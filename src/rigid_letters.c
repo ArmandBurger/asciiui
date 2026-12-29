@@ -67,6 +67,11 @@ static const GlyphBitmap5x7 k_font_5x7[] = {
     { '>', { 0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08 } }
 };
 
+static inline float fast_hypot_r(float x, float y)
+{
+    return sqrtf(x * x + y * y);
+}
+
 static inline float clampf_r(float v, float lo, float hi)
 {
     if (v < lo) return lo;
@@ -204,7 +209,7 @@ static void build_letter_geometry(RigidLetter *b, int sim_ny)
         b->cell_ly[k] = ly;
         max_x = fmaxf(max_x, fabsf(lx) + 0.5f * px);
         max_y = fmaxf(max_y, fabsf(ly) + 0.5f * px);
-        max_r = fmaxf(max_r, hypotf(lx, ly) + 0.72f * px);
+        max_r = fmaxf(max_r, fast_hypot_r(lx, ly) + 0.72f * px);
     }
 
     b->cell_count = cnt;
@@ -219,6 +224,7 @@ void rigid_world_init(RigidLetterWorld *world)
     if (!world) return;
     memset(world, 0, sizeof(*world));
     world->grabbed_idx = -1;
+    world->geometry_dirty = true;
 }
 
 void rigid_world_clear(RigidLetterWorld *world)
@@ -226,6 +232,7 @@ void rigid_world_clear(RigidLetterWorld *world)
     if (!world) return;
     memset(world, 0, sizeof(*world));
     world->grabbed_idx = -1;
+    world->geometry_dirty = true;
 }
 
 int rigid_world_count(const RigidLetterWorld *world)
@@ -272,6 +279,7 @@ int rigid_world_spawn(RigidLetterWorld *world, char ch, int scale, LetterBodyMod
     b->home_y = b->y;
 
     world->count = rigid_world_count(world);
+    world->geometry_dirty = true;
     return slot;
 }
 
@@ -314,6 +322,7 @@ bool rigid_world_remove(RigidLetterWorld *world, int idx)
         world->grab_active = false;
     }
     world->count = rigid_world_count(world);
+    world->geometry_dirty = true;
     return true;
 }
 
@@ -336,6 +345,7 @@ bool rigid_world_toggle_pin(RigidLetterWorld *world, int idx)
     b->mode = (b->mode == LETTER_BODY_PIN) ? LETTER_BODY_FLOAT : LETTER_BODY_PIN;
     b->float_tethered = false;
     configure_letter_mass(b);
+    world->geometry_dirty = true;
     return true;
 }
 
@@ -354,6 +364,7 @@ bool rigid_world_move_pinned(RigidLetterWorld *world, int idx, float gx, float g
     b->vx = 0.0f;
     b->vy = 0.0f;
     b->omega = 0.0f;
+    world->geometry_dirty = true;
     return true;
 }
 
@@ -493,7 +504,7 @@ void rigid_world_rasterize_sdf(const RigidLetterWorld *world, int nx, int ny,
                     const float ly = fabsf(-dx * sa + dy * ca) - half_p;
                     const float ox = fmaxf(lx, 0.0f);
                     const float oy = fmaxf(ly, 0.0f);
-                    const float dist = hypotf(ox, oy) + fminf(fmaxf(lx, ly), 0.0f);
+                    const float dist = fast_hypot_r(ox, oy) + fminf(fmaxf(lx, ly), 0.0f);
                     const int idx = row + i;
                     if (dist < rigid_sdf[idx]) {
                         rigid_sdf[idx] = dist;
@@ -594,7 +605,7 @@ static inline void eval_gravity_at(const RigidGravityField *grav, float wx, floa
     if (out_dist) *out_dist = sqrtf(d2);
 }
 
-void rigid_world_step(RigidLetterWorld *world,
+bool rigid_world_step(RigidLetterWorld *world,
                       int nx, int ny,
                       const float *density,
                       const float *u,
@@ -605,14 +616,15 @@ void rigid_world_step(RigidLetterWorld *world,
                       const RigidGravityField *grav,
                       float dt)
 {
-    if (!world || !grav || world->count == 0 || dt <= 0.0f) return;
+    if (!world || !grav || world->count == 0 || dt <= 0.0f) return false;
 
     const int nxp = nx + 1;
     const float max_lin_v = (float)nx * 0.70f;
     const float max_omega = 10.0f;
-    const float unif_g_mag = hypotf(grav->gx, grav->gy);
+    const float unif_g_mag = fast_hypot_r(grav->gx, grav->gy);
     const float unif_g_dir_x = (unif_g_mag > 1e-4f) ? (grav->gx / unif_g_mag) : 0.0f;
     const float unif_g_dir_y = (unif_g_mag > 1e-4f) ? (grav->gy / unif_g_mag) : 1.0f;
+    bool any_dynamic_moved = false;
 
     /* 1. Fluid buoyancy, hydrodynamic drag/torque, gravity, tether, and grab spring */
     for (int i = 0; i < FLUID_MAX_RIGID_LETTERS; i++) {
@@ -623,6 +635,7 @@ void rigid_world_step(RigidLetterWorld *world,
         if (b->splash_flash < 0.01f) b->splash_flash = 0.0f;
 
         if (b->mode == LETTER_BODY_PIN) continue;
+        any_dynamic_moved = true;
 
         const bool is_grav_anchor = (grav->is_point && grav->anchor_letter_idx == i);
 
@@ -699,7 +712,7 @@ void rigid_world_step(RigidLetterWorld *world,
             if (!is_grav_anchor) {
                 if (grav->is_point) {
                     eval_gravity_at(grav, wx, wy, &loc_gx, &loc_gy, &g_dist);
-                    loc_g_mag = hypotf(loc_gx, loc_gy);
+                    loc_g_mag = fast_hypot_r(loc_gx, loc_gy);
                     if (loc_g_mag > 1e-4f) {
                         g_dir_x = loc_gx / loc_g_mag;
                         g_dir_y = loc_gy / loc_g_mag;
@@ -750,7 +763,7 @@ void rigid_world_step(RigidLetterWorld *world,
             const float vpy = b->vy + b->omega * rx;
             const float rvx = fu - vpx;
             const float rvy = fv - vpy;
-            const float rspd = hypotf(rvx, rvy);
+            const float rspd = fast_hypot_r(rvx, rvy);
             if (rspd > max_rel_spd) max_rel_spd = rspd;
 
             /* Stable hydrodynamic drag force (active when immersed, even for zero-g/anchor bodies) */
@@ -811,10 +824,11 @@ void rigid_world_step(RigidLetterWorld *world,
             float sfx = b->mass * (err_x * kp - vpx * kd);
             float sfy = b->mass * (err_y * kp - vpy * kd);
             const float max_f = b->mass * (float)nx * 24.0f;
-            const float smag = hypotf(sfx, sfy);
-            if (smag > max_f) {
-                sfx *= max_f / smag;
-                sfy *= max_f / smag;
+            const float smag2 = sfx * sfx + sfy * sfy;
+            if (smag2 > max_f * max_f) {
+                const float inv_s = max_f / sqrtf(smag2);
+                sfx *= inv_s;
+                sfy *= inv_s;
             }
             fx += sfx;
             fy += sfy;
@@ -833,10 +847,11 @@ void rigid_world_step(RigidLetterWorld *world,
         b->vy *= lin_damp;
         b->omega *= ang_damp;
 
-        const float spd = hypotf(b->vx, b->vy);
-        if (spd > max_lin_v) {
-            b->vx *= max_lin_v / spd;
-            b->vy *= max_lin_v / spd;
+        const float spd2 = b->vx * b->vx + b->vy * b->vy;
+        if (spd2 > max_lin_v * max_lin_v) {
+            const float inv_s = max_lin_v / sqrtf(spd2);
+            b->vx *= inv_s;
+            b->vy *= inv_s;
         }
         b->omega = clampf_r(b->omega, -max_omega, max_omega);
 
@@ -847,6 +862,10 @@ void rigid_world_step(RigidLetterWorld *world,
         /* Keep angle wrapped in [-pi, pi] */
         if (b->angle > 3.14159265f) b->angle -= 6.28318530f;
         if (b->angle < -3.14159265f) b->angle += 6.28318530f;
+    }
+
+    if (!any_dynamic_moved) {
+        return false;
     }
 
     /* 2. Sequential-impulse collision passes (tank boundaries, painted walls, letter-letter) */
@@ -883,7 +902,7 @@ void rigid_world_step(RigidLetterWorld *world,
                     if (sd < r_pix) {
                         float gx = user_wall_sdf[idx + 1] - user_wall_sdf[idx - 1];
                         float gy = user_wall_sdf[idx + nx] - user_wall_sdf[idx - nx];
-                        const float gl = hypotf(gx, gy);
+                        const float gl = fast_hypot_r(gx, gy);
                         if (gl > 1e-4f) {
                             resolve_wall_contact(b, wx, wy, gx / gl, gy / gl,
                                                  r_pix - sd, impact_foam, nx, ny);
@@ -1001,4 +1020,6 @@ void rigid_world_step(RigidLetterWorld *world,
             }
         }
     }
+
+    return true;
 }

@@ -57,6 +57,7 @@ typedef struct {
 typedef struct {
     RigidLetter items[FLUID_MAX_RIGID_LETTERS];
     int count;
+    bool geometry_dirty;
 
     /* Active mouse grab / throw state */
     int grabbed_idx;
@@ -113,7 +114,9 @@ void rigid_world_grab_end(RigidLetterWorld *world);
 void rigid_world_rasterize_sdf(const RigidLetterWorld *world, int nx, int ny,
                                float *rigid_sdf, float *rigid_vx, float *rigid_vy);
 
-void rigid_world_step(RigidLetterWorld *world,
+/* Returns true if any dynamic letter moved (or is moving) so the caller knows
+ * whether rigid_sdf and variational face apertures need to be rebuilt. */
+bool rigid_world_step(RigidLetterWorld *world,
                       int nx, int ny,
                       const float *density,
                       const float *u,

@@ -5,24 +5,32 @@
 #include <stdlib.h>
 #include <string.h>
 
-static inline float sample_field_bilinear(const float *field, int nx, int ny, float gx, float gy)
+static inline void bilinear_axis(float coord, int limit, int *out_i0, float *out_f)
 {
-    const float sx = gx - 0.5f;
-    const float sy = gy - 0.5f;
-    int i0 = (int)floorf(sx);
-    int j0 = (int)floorf(sy);
+    const float s = coord - 0.5f;
+    int i0 = (int)floorf(s);
     if (i0 < 0) i0 = 0;
-    if (i0 > nx - 2) i0 = nx - 2;
-    if (j0 < 0) j0 = 0;
-    if (j0 > ny - 2) j0 = ny - 2;
+    if (i0 > limit - 2) i0 = limit - 2;
+    *out_i0 = i0;
+    *out_f = util_clamp01(s - (float)i0);
+}
 
-    const float fx = util_clamp01(sx - (float)i0);
-    const float fy = util_clamp01(sy - (float)j0);
-    const int idx = j0 * nx + i0;
-
-    const float a = field[idx] + (field[idx + 1] - field[idx]) * fx;
-    const float b = field[idx + nx] + (field[idx + nx + 1] - field[idx + nx]) * fx;
+static inline float sample_row_bilinear(const float *restrict r0, const float *restrict r1,
+                                        int i0, float fx, float fy)
+{
+    const float a = r0[i0] + (r0[i0 + 1] - r0[i0]) * fx;
+    const float b = r1[i0] + (r1[i0 + 1] - r1[i0]) * fx;
     return a + (b - a) * fy;
+}
+
+static inline float sample_field_bilinear(const float *restrict field, int nx, int ny, float gx, float gy)
+{
+    int i0, j0;
+    float fx, fy;
+    bilinear_axis(gx, nx, &i0, &fx);
+    bilinear_axis(gy, ny, &j0, &fy);
+    const float *r0 = field + j0 * nx;
+    return sample_row_bilinear(r0, r0 + nx, i0, fx, fy);
 }
 
 void fluid_render_init(FluidRenderState *state)
@@ -169,18 +177,21 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
     const float alpha_rise = settings->sim_paused ? 0.0f : (1.0f - expf(-safe_dt * 20.0f));
     const float alpha_fall = settings->sim_paused ? 0.0f : (1.0f - expf(-safe_dt * 11.0f));
 
-    const float *s_dens = sim->density;
-    const float *s_wall = sim->user_wall_sdf;
-    const float *s_u = sim->u;
-    const float *s_v = sim->v;
-    const float *s_vort = sim->vorticity;
-    const float *s_press = sim->pressure;
-    const float *s_foam = sim->impact_foam;
+    const float *restrict s_dens = sim->density;
+    const float *restrict s_wall = sim->user_wall_sdf;
+    const float *restrict s_u = sim->u;
+    const float *restrict s_v = sim->v;
+    const float *restrict s_vort = sim->vorticity;
+    const float *restrict s_press = sim->pressure;
+    const float *restrict s_foam = sim->impact_foam;
+    float *restrict smooth_d = state->smooth_dens;
+    float *restrict smooth_s = state->smooth_speed;
 
     const float step_x = (float)snx * inv_cols;
     const float step_y = (float)sny * inv_rows;
 
-    /* Pass 1: Spatial bilinear + 5-tap smooth filter & temporal EMA */
+    /* Pass 1: Spatial bilinear + 5-tap smooth filter & temporal EMA
+     * (Hoist all 3 row bilinear indices outside the inner column loop) */
     for (int r = 0; r < bottom_limit; r++) {
         const float gy = ((float)r + 0.5f) * step_y;
         int j0 = (int)gy;
@@ -191,21 +202,39 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
         const int row_v1 = (j0 + 1) * snx;
         const int grow = r * cols;
 
+        int jy_c, jy_u, jy_d;
+        float fy_c, fy_u, fy_d;
+        bilinear_axis(gy, sny, &jy_c, &fy_c);
+        bilinear_axis(gy - 0.65f, sny, &jy_u, &fy_u);
+        bilinear_axis(gy + 0.65f, sny, &jy_d, &fy_d);
+        const float *restrict rc0 = s_dens + jy_c * snx;
+        const float *restrict rc1 = rc0 + snx;
+        const float *restrict ru0 = s_dens + jy_u * snx;
+        const float *restrict ru1 = ru0 + snx;
+        const float *restrict rd0 = s_dens + jy_d * snx;
+        const float *restrict rd1 = rd0 + snx;
+
         for (int c = 0; c < cols; c++) {
             const float gx = ((float)c + 0.5f) * step_x;
-            const float d_c = sample_field_bilinear(s_dens, snx, sny, gx, gy);
-            const float d_l = sample_field_bilinear(s_dens, snx, sny, gx - 0.65f, gy);
-            const float d_r = sample_field_bilinear(s_dens, snx, sny, gx + 0.65f, gy);
-            const float d_u = sample_field_bilinear(s_dens, snx, sny, gx, gy - 0.65f);
-            const float d_d = sample_field_bilinear(s_dens, snx, sny, gx, gy + 0.65f);
+            int ix_c, ix_l, ix_r;
+            float fx_c, fx_l, fx_r;
+            bilinear_axis(gx, snx, &ix_c, &fx_c);
+            bilinear_axis(gx - 0.65f, snx, &ix_l, &fx_l);
+            bilinear_axis(gx + 0.65f, snx, &ix_r, &fx_r);
+
+            const float d_c = sample_row_bilinear(rc0, rc1, ix_c, fx_c, fy_c);
+            const float d_l = sample_row_bilinear(rc0, rc1, ix_l, fx_l, fy_c);
+            const float d_r = sample_row_bilinear(rc0, rc1, ix_r, fx_r, fy_c);
+            const float d_u = sample_row_bilinear(ru0, ru1, ix_c, fx_c, fy_u);
+            const float d_d = sample_row_bilinear(rd0, rd1, ix_c, fx_c, fy_d);
             const float target_d = 0.50f * d_c + 0.125f * (d_l + d_r + d_u + d_d);
 
             const int gidx = grow + c;
-            const float prev_d = state->smooth_dens[gidx];
+            const float prev_d = smooth_d[gidx];
             const float a = (target_d > prev_d) ? alpha_rise : alpha_fall;
             float next_d = prev_d + (target_d - prev_d) * a;
             if (next_d < 0.015f) next_d = 0.0f;
-            state->smooth_dens[gidx] = next_d;
+            smooth_d[gidx] = next_d;
 
             int i0 = (int)gx;
             if (i0 < 0) i0 = 0;
@@ -213,7 +242,7 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
             const float vx = 0.5f * (s_u[row_u + i0] + s_u[row_u + i0 + 1]);
             const float vy = 0.5f * (s_v[row_v0 + i0] + s_v[row_v1 + i0]);
             const float target_spd = util_clamp01(sqrtf(vx * vx + vy * vy) * speed_scale);
-            state->smooth_speed[gidx] += (target_spd - state->smooth_speed[gidx]) * alpha_fall;
+            smooth_s[gidx] += (target_spd - smooth_s[gidx]) * alpha_fall;
         }
     }
 
@@ -245,6 +274,24 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
         const int grow_up = (r > 0) ? (r - 1) * cols : 0;
         const int grow_dn = (r + 1 < bottom_limit) ? (r + 1) * cols : grow;
 
+        /* Precompute the 4 Braille sub-row bilinear slices once per screen row */
+        const float *restrict br_r0[4];
+        const float *restrict br_r1[4];
+        float br_fy[4];
+        const float base_y = (float)r * step_y;
+        const float sub_step_y = step_y * 0.25f;
+        for (int br = 0; br < 4; br++) {
+            int bj0;
+            bilinear_axis(base_y + ((float)br + 0.5f) * sub_step_y, sny, &bj0, &br_fy[br]);
+            br_r0[br] = s_dens + bj0 * snx;
+            br_r1[br] = br_r0[br] + snx;
+        }
+        int foam_j0;
+        float foam_fy;
+        bilinear_axis(gy, sny, &foam_j0, &foam_fy);
+        const float *restrict fm_r0 = s_foam ? (s_foam + foam_j0 * snx) : NULL;
+        const float *restrict fm_r1 = fm_r0 ? (fm_r0 + snx) : NULL;
+
         for (int c = 0; c < cols; c++) {
             const float gx = ((float)c + 0.5f) * step_x;
             int i0 = (int)gx;
@@ -267,9 +314,15 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
                 continue;
             }
 
-            const float dens = state->smooth_dens[gidx];
-            const float spd_n = state->smooth_speed[gidx];
-            const float foam = s_foam ? sample_field_bilinear(s_foam, snx, sny, gx, gy) : 0.0f;
+            const float dens = smooth_d[gidx];
+            const float spd_n = smooth_s[gidx];
+            float foam = 0.0f;
+            if (fm_r0 && s_foam[sidx] > 0.05f) {
+                int fi0;
+                float ffx;
+                bilinear_axis(gx, snx, &fi0, &ffx);
+                foam = sample_row_bilinear(fm_r0, fm_r1, fi0, ffx, foam_fy);
+            }
 
             if (settings->sim_viz == SIM_VIZ_SURFACE_FOAM) {
                 /* High-impact spray / splash foam highlights on free crests & collisions */
@@ -288,15 +341,20 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
                     if (dens < 0.03f) continue;
 
                     const float base_x = (float)c * step_x;
-                    const float base_y = (float)r * step_y;
+                    int bx_i0[2];
+                    float bx_fx[2];
+                    bilinear_axis(base_x + step_x * 0.25f, snx, &bx_i0[0], &bx_fx[0]);
+                    bilinear_axis(base_x + step_x * 0.75f, snx, &bx_i0[1], &bx_fx[1]);
+
+                    const float thresh = (0.24f - 0.45f * dens) * (1.0f / 0.55f);
                     int bits = 0;
                     for (int bc = 0; bc < 2; bc++) {
-                        const float sub_x = base_x + ((float)bc + 0.5f) * (step_x * 0.5f);
+                        const int bi = bx_i0[bc];
+                        const float bfx = bx_fx[bc];
+                        const int base_bit = bc * 4;
                         for (int br = 0; br < 4; br++) {
-                            const float sub_y = base_y + ((float)br + 0.5f) * (step_y * 0.25f);
-                            const float sd = sample_field_bilinear(s_dens, snx, sny, sub_x, sub_y);
-                            if (0.55f * sd + 0.45f * dens >= 0.24f) {
-                                bits |= k_braille_bits[bc * 4 + br];
+                            if (sample_row_bilinear(br_r0[br], br_r1[br], bi, bfx, br_fy[br]) >= thresh) {
+                                bits |= k_braille_bits[base_bit + br];
                             }
                         }
                     }

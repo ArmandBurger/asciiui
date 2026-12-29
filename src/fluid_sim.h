@@ -33,6 +33,7 @@ typedef struct {
     int nx;
     int ny;
     float *a_diag;
+    float *inv_diag; /* Precomputed 1 / a_diag (0 for inactive cells) */
     float *a_px;     /* Symmetric off-diagonal to (i+1, j), <= 0 */
     float *a_py;     /* Symmetric off-diagonal to (i, j+1), <= 0 */
     float *x;
@@ -91,6 +92,7 @@ typedef struct {
     float *pcg_z;
     float *pcg_p;
     float *pcg_ap;
+    float *pcg_b0;
     uint8_t *cell_type;
     uint8_t *wall_adj;
 
