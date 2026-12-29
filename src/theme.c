@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef PLATFORM_WEB
+#include <emscripten/emscripten.h>
+#endif
+
 static int clamp_int(int value, int min_val, int max_val)
 {
     if (value < min_val) return min_val;
@@ -184,7 +188,11 @@ void settings_set_defaults(AppSettings *settings)
     settings->theme = THEME_KERNEL_BLUEPRINT;
     settings->cell_scale = 22;
     settings->shadow_depth = SHADOW_RAISED;
+#ifdef PLATFORM_WEB
+    settings->backdrop_mode = BACKDROP_SOLID;
+#else
     settings->backdrop_mode = BACKDROP_TRANSPARENT;
+#endif
     settings->panel_opacity = 88;
     settings->always_on_top = false;
     settings->decorated = false;
@@ -202,96 +210,159 @@ void settings_set_defaults(AppSettings *settings)
     settings->sim_paused = false;
 }
 
+static void settings_parse_line(AppSettings *settings, char *line)
+{
+    if (line[0] == '#' || line[0] == '\n' || line[0] == '\r' || line[0] == '\0') return;
+
+    char *eq = strchr(line, '=');
+    if (!eq) return;
+    *eq = '\0';
+
+    const char *key = line;
+    const int val = (int)strtol(eq + 1, NULL, 10);
+
+    if (strcmp(key, "charset") == 0) {
+        settings->charset = (CharsetMode)clamp_int(val, 0, CHARSET_COUNT - 1);
+    } else if (strcmp(key, "theme") == 0) {
+        settings->theme = (ThemeId)clamp_int(val, 0, THEME_COUNT - 1);
+    } else if (strcmp(key, "cell_scale") == 0) {
+        settings->cell_scale = clamp_int(val, 12, 30);
+    } else if (strcmp(key, "shadow_depth") == 0) {
+        settings->shadow_depth = (ShadowDepth)clamp_int(val, 0, SHADOW_COUNT - 1);
+    } else if (strcmp(key, "backdrop_mode") == 0) {
+        settings->backdrop_mode = (BackdropMode)clamp_int(val, 0, BACKDROP_COUNT - 1);
+    } else if (strcmp(key, "panel_opacity") == 0) {
+        settings->panel_opacity = clamp_int(val, 30, 100);
+    } else if (strcmp(key, "always_on_top") == 0) {
+        settings->always_on_top = (val != 0);
+    } else if (strcmp(key, "decorated") == 0) {
+        settings->decorated = (val != 0);
+    } else if (strcmp(key, "animations") == 0) {
+        settings->animations = (val != 0);
+    } else if (strcmp(key, "sim_preset") == 0) {
+        settings->sim_preset = (SimPreset)clamp_int(val, 0, SIM_PRESET_COUNT - 1);
+    } else if (strcmp(key, "sim_viz") == 0) {
+        settings->sim_viz = (SimVizMode)clamp_int(val, 0, SIM_VIZ_COUNT - 1);
+    } else if (strcmp(key, "sim_palette") == 0) {
+        settings->sim_palette = (SimWaterPalette)clamp_int(val, 0, SIM_PALETTE_COUNT - 1);
+    } else if (strcmp(key, "sim_quality") == 0) {
+        settings->sim_quality = (SimQuality)clamp_int(val, 0, SIM_QUALITY_COUNT - 1);
+    } else if (strcmp(key, "sim_gravity") == 0) {
+        settings->sim_gravity = (SimGravityMode)clamp_int(val, 0, SIM_GRAV_COUNT - 1);
+    } else if (strcmp(key, "sim_spigot_flow") == 0) {
+        settings->sim_spigot_flow = clamp_int(val, 0, 100);
+    } else if (strcmp(key, "sim_viscosity") == 0) {
+        settings->sim_viscosity = clamp_int(val, 0, 100);
+    } else if (strcmp(key, "sim_logo_obstacle") == 0) {
+        settings->sim_logo_obstacle = (val != 0);
+    } else if (strcmp(key, "sim_hud_toolbar") == 0) {
+        settings->sim_hud_toolbar = (val != 0);
+    }
+}
+
 bool settings_load(AppSettings *settings, const char *path)
 {
-    if (!settings || !path) return false;
+    if (!settings) return false;
 
+#ifdef PLATFORM_WEB
+    (void)path;
+    char buf[1024];
+    const int found = EM_ASM_INT({
+        try {
+            var s = window.localStorage.getItem('asciiui_cfg');
+            if (!s) return 0;
+            Module['stringToUTF8'](s, $0, $1);
+            return 1;
+        } catch (e) {
+            return 0;
+        }
+    }, buf, (int)sizeof(buf));
+    if (!found) return false;
+
+    char *p = buf;
+    while (*p != '\0') {
+        char *nl = strchr(p, '\n');
+        if (nl) *nl = '\0';
+        settings_parse_line(settings, p);
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return true;
+#else
+    if (!path) return false;
     FILE *fp = fopen(path, "r");
     if (!fp) return false;
 
     char line[128];
     while (fgets(line, (int)sizeof(line), fp) != NULL) {
-        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
-
-        char *eq = strchr(line, '=');
-        if (!eq) continue;
-        *eq = '\0';
-
-        const char *key = line;
-        const int val = (int)strtol(eq + 1, NULL, 10);
-
-        if (strcmp(key, "charset") == 0) {
-            settings->charset = (CharsetMode)clamp_int(val, 0, CHARSET_COUNT - 1);
-        } else if (strcmp(key, "theme") == 0) {
-            settings->theme = (ThemeId)clamp_int(val, 0, THEME_COUNT - 1);
-        } else if (strcmp(key, "cell_scale") == 0) {
-            settings->cell_scale = clamp_int(val, 12, 30);
-        } else if (strcmp(key, "shadow_depth") == 0) {
-            settings->shadow_depth = (ShadowDepth)clamp_int(val, 0, SHADOW_COUNT - 1);
-        } else if (strcmp(key, "backdrop_mode") == 0) {
-            settings->backdrop_mode = (BackdropMode)clamp_int(val, 0, BACKDROP_COUNT - 1);
-        } else if (strcmp(key, "panel_opacity") == 0) {
-            settings->panel_opacity = clamp_int(val, 30, 100);
-        } else if (strcmp(key, "always_on_top") == 0) {
-            settings->always_on_top = (val != 0);
-        } else if (strcmp(key, "decorated") == 0) {
-            settings->decorated = (val != 0);
-        } else if (strcmp(key, "animations") == 0) {
-            settings->animations = (val != 0);
-        } else if (strcmp(key, "sim_preset") == 0) {
-            settings->sim_preset = (SimPreset)clamp_int(val, 0, SIM_PRESET_COUNT - 1);
-        } else if (strcmp(key, "sim_viz") == 0) {
-            settings->sim_viz = (SimVizMode)clamp_int(val, 0, SIM_VIZ_COUNT - 1);
-        } else if (strcmp(key, "sim_palette") == 0) {
-            settings->sim_palette = (SimWaterPalette)clamp_int(val, 0, SIM_PALETTE_COUNT - 1);
-        } else if (strcmp(key, "sim_quality") == 0) {
-            settings->sim_quality = (SimQuality)clamp_int(val, 0, SIM_QUALITY_COUNT - 1);
-        } else if (strcmp(key, "sim_gravity") == 0) {
-            settings->sim_gravity = (SimGravityMode)clamp_int(val, 0, SIM_GRAV_COUNT - 1);
-        } else if (strcmp(key, "sim_spigot_flow") == 0) {
-            settings->sim_spigot_flow = clamp_int(val, 0, 100);
-        } else if (strcmp(key, "sim_viscosity") == 0) {
-            settings->sim_viscosity = clamp_int(val, 0, 100);
-        } else if (strcmp(key, "sim_logo_obstacle") == 0) {
-            settings->sim_logo_obstacle = (val != 0);
-        } else if (strcmp(key, "sim_hud_toolbar") == 0) {
-            settings->sim_hud_toolbar = (val != 0);
-        }
+        settings_parse_line(settings, line);
     }
 
     fclose(fp);
     return true;
+#endif
 }
 
 bool settings_save(const AppSettings *settings, const char *path)
 {
-    if (!settings || !path) return false;
+    if (!settings) return false;
 
+    char buf[1024];
+    snprintf(buf, sizeof(buf),
+             "# asciiui configuration\n"
+             "charset=%d\n"
+             "theme=%d\n"
+             "cell_scale=%d\n"
+             "shadow_depth=%d\n"
+             "backdrop_mode=%d\n"
+             "panel_opacity=%d\n"
+             "always_on_top=%d\n"
+             "decorated=%d\n"
+             "animations=%d\n"
+             "sim_preset=%d\n"
+             "sim_viz=%d\n"
+             "sim_palette=%d\n"
+             "sim_quality=%d\n"
+             "sim_gravity=%d\n"
+             "sim_spigot_flow=%d\n"
+             "sim_viscosity=%d\n"
+             "sim_logo_obstacle=%d\n"
+             "sim_hud_toolbar=%d\n",
+             (int)settings->charset,
+             (int)settings->theme,
+             settings->cell_scale,
+             (int)settings->shadow_depth,
+             (int)settings->backdrop_mode,
+             settings->panel_opacity,
+             settings->always_on_top ? 1 : 0,
+             settings->decorated ? 1 : 0,
+             settings->animations ? 1 : 0,
+             (int)settings->sim_preset,
+             (int)settings->sim_viz,
+             (int)settings->sim_palette,
+             (int)settings->sim_quality,
+             (int)settings->sim_gravity,
+             settings->sim_spigot_flow,
+             settings->sim_viscosity,
+             settings->sim_logo_obstacle ? 1 : 0,
+             settings->sim_hud_toolbar ? 1 : 0);
+
+#ifdef PLATFORM_WEB
+    (void)path;
+    EM_ASM({
+        try {
+            window.localStorage.setItem('asciiui_cfg', Module['UTF8ToString']($0));
+        } catch (e) {}
+    }, buf);
+    return true;
+#else
+    if (!path) return false;
     FILE *fp = fopen(path, "w");
     if (!fp) return false;
-
-    fprintf(fp, "# asciiui configuration\n");
-    fprintf(fp, "charset=%d\n", (int)settings->charset);
-    fprintf(fp, "theme=%d\n", (int)settings->theme);
-    fprintf(fp, "cell_scale=%d\n", settings->cell_scale);
-    fprintf(fp, "shadow_depth=%d\n", (int)settings->shadow_depth);
-    fprintf(fp, "backdrop_mode=%d\n", (int)settings->backdrop_mode);
-    fprintf(fp, "panel_opacity=%d\n", settings->panel_opacity);
-    fprintf(fp, "always_on_top=%d\n", settings->always_on_top ? 1 : 0);
-    fprintf(fp, "decorated=%d\n", settings->decorated ? 1 : 0);
-    fprintf(fp, "animations=%d\n", settings->animations ? 1 : 0);
-    fprintf(fp, "sim_preset=%d\n", (int)settings->sim_preset);
-    fprintf(fp, "sim_viz=%d\n", (int)settings->sim_viz);
-    fprintf(fp, "sim_palette=%d\n", (int)settings->sim_palette);
-    fprintf(fp, "sim_quality=%d\n", (int)settings->sim_quality);
-    fprintf(fp, "sim_gravity=%d\n", (int)settings->sim_gravity);
-    fprintf(fp, "sim_spigot_flow=%d\n", settings->sim_spigot_flow);
-    fprintf(fp, "sim_viscosity=%d\n", settings->sim_viscosity);
-    fprintf(fp, "sim_logo_obstacle=%d\n", settings->sim_logo_obstacle ? 1 : 0);
-    fprintf(fp, "sim_hud_toolbar=%d\n", settings->sim_hud_toolbar ? 1 : 0);
-
+    fputs(buf, fp);
     fclose(fp);
     return true;
+#endif
 }
 
 const ThemePalette *theme_get_palette(ThemeId id)

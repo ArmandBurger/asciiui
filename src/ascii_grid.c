@@ -5,7 +5,16 @@
 #include <string.h>
 
 static const char *const k_grid_fragment_shader =
+#ifdef PLATFORM_WEB
+    "#version 300 es\n"
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+#else
     "#version 330\n"
+#endif
     "in vec2 fragTexCoord;\n"
     "in vec4 fragColor;\n"
     "out vec4 finalColor;\n"
@@ -21,6 +30,7 @@ static const char *const k_grid_fragment_shader =
     "uniform vec2 u_grid_size;\n"
     "uniform vec2 u_tex_size;\n"
     "uniform vec2 u_screen_size;\n"
+    "uniform vec2 u_render_size;\n"
     "uniform vec2 u_atlas_grid;\n"
     "uniform vec2 u_tile_size;\n"
     "uniform int u_shadow_px;\n"
@@ -54,7 +64,8 @@ static const char *const k_grid_fragment_shader =
     "\n"
     "void main()\n"
     "{\n"
-    "    vec2 screen_px = vec2(gl_FragCoord.x, u_screen_size.y - gl_FragCoord.y);\n"
+    "    vec2 uv_screen = vec2(gl_FragCoord.x / u_render_size.x, 1.0 - gl_FragCoord.y / u_render_size.y);\n"
+    "    vec2 screen_px = uv_screen * u_screen_size;\n"
     "    vec4 fg;\n"
     "    vec4 bg;\n"
     "    float raised_hint;\n"
@@ -312,6 +323,7 @@ bool ascii_grid_init_gpu(AsciiGrid *grid, Font font, const int *codepoints, int 
     gpu->loc_grid_size = GetShaderLocation(gpu->shader, "u_grid_size");
     gpu->loc_tex_size = GetShaderLocation(gpu->shader, "u_tex_size");
     gpu->loc_screen_size = GetShaderLocation(gpu->shader, "u_screen_size");
+    gpu->loc_render_size = GetShaderLocation(gpu->shader, "u_render_size");
     gpu->loc_atlas_grid = GetShaderLocation(gpu->shader, "u_atlas_grid");
     gpu->loc_tile_size = GetShaderLocation(gpu->shader, "u_tile_size");
     gpu->loc_shadow_px = GetShaderLocation(gpu->shader, "u_shadow_px");
@@ -714,6 +726,7 @@ void ascii_grid_render(AsciiGrid *grid, Font font, float font_size,
     const float grid_v[2] = { (float)grid->cols, (float)grid->rows };
     const float tex_v[2] = { (float)gpu->tex_cap_cols, (float)gpu->tex_cap_rows };
     const float screen_v[2] = { (float)GetScreenWidth(), (float)GetScreenHeight() };
+    const float render_v[2] = { (float)GetRenderWidth(), (float)GetRenderHeight() };
     const float atlas_v[2] = { (float)gpu->atlas_cols, (float)gpu->atlas_rows };
     const float tile_v[2] = { (float)gpu->tile_w, (float)gpu->tile_h };
     const float shadow_col_v[4] = {
@@ -728,6 +741,7 @@ void ascii_grid_render(AsciiGrid *grid, Font font, float font_size,
     SetShaderValue(gpu->shader, gpu->loc_grid_size, grid_v, SHADER_UNIFORM_VEC2);
     SetShaderValue(gpu->shader, gpu->loc_tex_size, tex_v, SHADER_UNIFORM_VEC2);
     SetShaderValue(gpu->shader, gpu->loc_screen_size, screen_v, SHADER_UNIFORM_VEC2);
+    SetShaderValue(gpu->shader, gpu->loc_render_size, render_v, SHADER_UNIFORM_VEC2);
     SetShaderValue(gpu->shader, gpu->loc_atlas_grid, atlas_v, SHADER_UNIFORM_VEC2);
     SetShaderValue(gpu->shader, gpu->loc_tile_size, tile_v, SHADER_UNIFORM_VEC2);
     SetShaderValue(gpu->shader, gpu->loc_shadow_px, &shadow_px, SHADER_UNIFORM_INT);

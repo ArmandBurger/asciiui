@@ -48,6 +48,7 @@ typedef struct {
     int loc_grid_size;
     int loc_tex_size;
     int loc_screen_size;
+    int loc_render_size;
     int loc_atlas_grid;
     int loc_tile_size;
     int loc_shadow_px;

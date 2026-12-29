@@ -1,5 +1,7 @@
 build/
 build-*/
+dist/
+assets/fonts/JetBrainsMono-Web.ttf
 compile_commands.json
 asciiui.cfg
 *.o

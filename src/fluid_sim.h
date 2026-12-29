@@ -92,9 +92,13 @@ typedef struct {
     int last_pcg_iters;
 } FluidSim;
 
+void fluid_sim_compute_dims(SimQuality quality, float aspect,
+                            int *out_nx, int *out_ny, int *out_max_particles);
 bool fluid_sim_init(FluidSim *sim, SimQuality quality);
+bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect);
 void fluid_sim_free(FluidSim *sim);
 bool fluid_sim_reconfigure(FluidSim *sim, SimQuality quality, SimPreset preset);
+bool fluid_sim_reconfigure_aspect(FluidSim *sim, SimQuality quality, SimPreset preset, float aspect);
 
 void fluid_sim_load_preset(FluidSim *sim, SimPreset preset);
 void fluid_sim_clear_user_walls(FluidSim *sim);

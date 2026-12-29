@@ -29,6 +29,22 @@ enum {
     SIM_ITEM_COUNT = 13
 };
 
+#ifdef PLATFORM_WEB
+enum {
+    SET_CHARSET = 0,
+    SET_THEME = 1,
+    SET_CELL_SCALE = 2,
+    SET_SHADOW_DEPTH = 3,
+    SET_BACKDROP = 4,
+    SET_PANEL_OPACITY = 5,
+    SET_ANIMATIONS = 6,
+    SET_ROW_COUNT = 7,
+    SET_ACTION_RESET = 7,
+    SET_ACTION_BACK = 8,
+    SET_ITEM_COUNT = 9
+};
+#define SUB_PANEL_H      19
+#else
 enum {
     SET_CHARSET = 0,
     SET_THEME = 1,
@@ -39,15 +55,17 @@ enum {
     SET_ALWAYS_ON_TOP = 6,
     SET_DECORATIONS = 7,
     SET_ANIMATIONS = 8,
+    SET_ROW_COUNT = 9,
     SET_ACTION_RESET = 9,
     SET_ACTION_BACK = 10,
     SET_ITEM_COUNT = 11
 };
+#define SUB_PANEL_H      21
+#endif
 
 #define MAIN_PANEL_W     58
 #define MAIN_PANEL_H     22
 #define SUB_PANEL_W      68
-#define SUB_PANEL_H      21
 #define SIM_PANEL_H      22
 #define SLIDER_BAR_W     14
 
@@ -194,6 +212,7 @@ static void apply_setting_delta(MenuState *state, AppSettings *settings, int ite
             settings->panel_opacity = clamp_int(settings->panel_opacity + delta * 5, 30, 100);
             state->settings_dirty = true;
             break;
+#ifndef PLATFORM_WEB
         case SET_ALWAYS_ON_TOP:
             settings->always_on_top = !settings->always_on_top;
             state->settings_dirty = true;
@@ -202,6 +221,7 @@ static void apply_setting_delta(MenuState *state, AppSettings *settings, int ite
             settings->decorated = !settings->decorated;
             state->settings_dirty = true;
             break;
+#endif
         case SET_ANIMATIONS:
             settings->animations = !settings->animations;
             if (!settings->animations) {
@@ -282,7 +302,12 @@ static void activate_main_item(MenuState *state, const AppSettings *settings, in
             open_screen(state, MENU_SETTINGS, settings->animations);
             break;
         case MAIN_ITEM_EXIT:
+#ifdef PLATFORM_WEB
+            state->request_web_fullscreen = true;
+            open_screen(state, MENU_CLOSED, settings->animations);
+#else
             state->should_exit = true;
+#endif
             break;
         default:
             break;
@@ -553,7 +578,7 @@ void menu_ui_update(MenuState *state, AppSettings *settings,
             const int row_w = pr.w - 6;
             const int sx = sub_slider_x(pr);
 
-            for (int i = 0; i < 9; i++) {
+            for (int i = 0; i < SET_ROW_COUNT; i++) {
                 const int ry = pr.y + 5 + i;
                 if (cell_in_rect(mc, mr, row_x, ry, row_w, 1)) {
                     state->settings_selected = i;
@@ -576,7 +601,7 @@ void menu_ui_update(MenuState *state, AppSettings *settings,
                 }
             }
 
-            const int btn_y = pr.y + 15;
+            const int btn_y = pr.y + 6 + SET_ROW_COUNT;
             const int inner_w = pr.w - 8;
             const int half_w = (inner_w - 2) / 2;
             const int left_bx = pr.x + 4;
@@ -675,13 +700,21 @@ static void draw_main_view(AsciiGrid *grid, PanelRect pr, const MenuState *state
         "[0]  RESUME",
         "[1]  SIMULATION",
         "[2]  SETTINGS",
+#ifdef PLATFORM_WEB
+        "[3]  FULLSCREEN"
+#else
         "[3]  EXIT"
+#endif
     };
     static const char *const k_descs[MAIN_ITEM_COUNT] = {
         "Return to floating ASCII water canvas",
         "Fluid presets, visualizer, quality & flow",
         "Theme, charset, scale, shadow & window",
+#ifdef PLATFORM_WEB
+        "Toggle browser fullscreen viewport"
+#else
         "Terminate asciiui process cleanly"
+#endif
     };
 
     const bool pulse = !settings->animations || ((int)(time_sec * 3.0) % 2 == 0);
@@ -848,20 +881,27 @@ static void draw_settings_view(AsciiGrid *grid, PanelRect pr, const MenuState *s
     ascii_grid_put_str_decoded(grid, pr.x + 6, pr.y + 3, pr.w - 22,
                                "SYSTEM CONFIGURATION", state->view_decode, seed + 3u,
                                palette->text_primary, panel_bg, CELL_FLAG_NONE);
-    ascii_grid_put_str(grid, pr.x + pr.w - 13, pr.y + 3, "asciiui.cfg",
+    ascii_grid_put_str(grid, pr.x + pr.w - 13, pr.y + 3,
+#ifdef PLATFORM_WEB
+                       "localStore ",
+#else
+                       "asciiui.cfg",
+#endif
                        palette->text_muted, panel_bg, CELL_FLAG_NONE);
 
     ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 4, pr.w - 6, g, palette->stipple, panel_bg);
 
-    static const char *const k_labels[9] = {
+    static const char *const k_labels[SET_ROW_COUNT] = {
         "CHARSET MODE",
         "COLOR THEME",
         "CELL SCALE",
         "SHADOW DEPTH",
         "BACKDROP MODE",
         "PANEL OPACITY",
+#ifndef PLATFORM_WEB
         "ALWAYS ON TOP",
         "WINDOW FRAME",
+#endif
         "ANIMATIONS"
     };
 
@@ -869,7 +909,7 @@ static void draw_settings_view(AsciiGrid *grid, PanelRect pr, const MenuState *s
     const int row_w = pr.w - 6;
     const int sx = sub_slider_x(pr);
 
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < SET_ROW_COUNT; i++) {
         const int ry = pr.y + 5 + i;
         const bool selected = (state->settings_selected == i);
 
@@ -880,7 +920,7 @@ static void draw_settings_view(AsciiGrid *grid, PanelRect pr, const MenuState *s
 
         ascii_grid_fill_rect(grid, row_x, ry, row_w, 1, ' ', fg, bg, CELL_FLAG_NONE);
 
-        const int br = (i == 8) ? g->last_branch : g->branch;
+        const int br = (i == SET_ROW_COUNT - 1) ? g->last_branch : g->branch;
         ascii_grid_set(grid, row_x, ry, br, fg_dim, bg, CELL_FLAG_NONE);
         ascii_grid_set(grid, row_x + 1, ry, g->h, fg_dim, bg, CELL_FLAG_NONE);
         ascii_grid_set(grid, row_x + 2, ry, selected ? g->arrow_r : g->h, fg_acc, bg, CELL_FLAG_NONE);
@@ -901,6 +941,7 @@ static void draw_settings_view(AsciiGrid *grid, PanelRect pr, const MenuState *s
             }
             ascii_grid_draw_slider(grid, sx, ry, SLIDER_BAR_W, t, g, fg_dim, fg_acc, bg);
             ascii_grid_put_str(grid, sx + SLIDER_BAR_W + 1, ry, val_buf, fg, bg, CELL_FLAG_NONE);
+#ifndef PLATFORM_WEB
         } else if (i == SET_ALWAYS_ON_TOP || i == SET_DECORATIONS || i == SET_ANIMATIONS) {
             bool on = false;
             if (i == SET_ALWAYS_ON_TOP) on = settings->always_on_top;
@@ -910,6 +951,13 @@ static void draw_settings_view(AsciiGrid *grid, PanelRect pr, const MenuState *s
             const int vx = pr.x + pr.w - 13;
             ascii_grid_put_str(grid, vx, ry, on ? "[1]  ON " : "[0]  OFF",
                                on ? fg_acc : fg_dim, bg, CELL_FLAG_NONE);
+#else
+        } else if (i == SET_ANIMATIONS) {
+            const bool on = settings->animations;
+            const int vx = pr.x + pr.w - 13;
+            ascii_grid_put_str(grid, vx, ry, on ? "[1]  ON " : "[0]  OFF",
+                               on ? fg_acc : fg_dim, bg, CELL_FLAG_NONE);
+#endif
         } else {
             const char *opt = "";
             if (i == SET_CHARSET) opt = charset_mode_name(settings->charset);
@@ -926,9 +974,9 @@ static void draw_settings_view(AsciiGrid *grid, PanelRect pr, const MenuState *s
         }
     }
 
-    ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 14, pr.w - 6, g, palette->stipple, panel_bg);
+    ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 5 + SET_ROW_COUNT, pr.w - 6, g, palette->stipple, panel_bg);
 
-    const int btn_y = pr.y + 15;
+    const int btn_y = pr.y + 6 + SET_ROW_COUNT;
     const int inner_w = pr.w - 8;
     const int half_w = (inner_w - 2) / 2;
     const int left_bx = pr.x + 4;

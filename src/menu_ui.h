@@ -26,6 +26,7 @@ typedef struct {
     float open_progress;     /* 0.0 (closed) .. 1.0 (open) */
     float view_decode;       /* 0.0 .. 1.0 text decode sweep */
     bool should_exit;
+    bool request_web_fullscreen;
     bool settings_dirty;
     bool request_sim_reconfigure;
     bool request_sim_preset_reload;

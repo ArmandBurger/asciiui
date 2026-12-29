@@ -691,6 +691,15 @@ void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
     }
 
     char stats[128];
+#ifdef PLATFORM_WEB
+    snprintf(stats, sizeof(stats), " %3d FPS | %.2fms SIM | %.2fms CPU | %.1fk P | [B:%s]%s ",
+             current_fps,
+             hud->smoothed_sim_ms,
+             hud->smoothed_rend_ms,
+             (double)sim->num_particles / 1000.0,
+             sim_palette_name(settings->sim_palette),
+             settings->sim_paused ? " [PAUSED]" : "");
+#else
     snprintf(stats, sizeof(stats), " %3d FPS | %.2fms SIM | %.2fms CPU | %.1fk P | [B:%s] [F:%s]%s ",
              current_fps,
              hud->smoothed_sim_ms,
@@ -699,6 +708,7 @@ void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
              sim_palette_name(settings->sim_palette),
              hud->vsync_enabled ? "VSYNC" : "UNCAP",
              settings->sim_paused ? " [PAUSED]" : "");
+#endif
     const int sw = (int)strlen(stats);
     const int sx = grid->cols - sw;
     if (sx > x) {

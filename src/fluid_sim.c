@@ -181,13 +181,44 @@ static void spawn_particle(FluidSim *sim, float x, float y, float vx, float vy)
     sim->c11[idx] = 0.0f;
 }
 
-bool fluid_sim_init(FluidSim *sim, SimQuality quality)
+static int round_mult16(float val, int min_v, int max_v)
+{
+    int r = ((int)roundf(val / 16.0f)) * 16;
+    if (r < min_v) r = min_v;
+    if (r > max_v) r = max_v;
+    return r;
+}
+
+void fluid_sim_compute_dims(SimQuality quality, float aspect,
+                            int *out_nx, int *out_ny, int *out_max_particles)
+{
+    int base_nx = 192, base_ny = 96, max_p = 28000;
+    sim_quality_dims(quality, &base_nx, &base_ny, &max_p);
+
+    const float clamped_aspect = clampf_val(aspect, 0.45f, 3.2f);
+    int nx = base_nx;
+    int ny = base_ny;
+
+    if (fabsf(clamped_aspect - 2.0f) > 0.22f) {
+        const float area = (float)base_nx * (float)base_ny;
+        const float ideal_ny = sqrtf(area / clamped_aspect);
+        const float ideal_nx = ideal_ny * clamped_aspect;
+        ny = round_mult16(ideal_ny, 48, 384);
+        nx = round_mult16(ideal_nx, 48, 640);
+    }
+
+    if (out_nx) *out_nx = nx;
+    if (out_ny) *out_ny = ny;
+    if (out_max_particles) *out_max_particles = max_p;
+}
+
+bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
 {
     if (!sim) return false;
     memset(sim, 0, sizeof(*sim));
 
     int nx = 0, ny = 0, max_p = 0;
-    sim_quality_dims(quality, &nx, &ny, &max_p);
+    fluid_sim_compute_dims(quality, aspect, &nx, &ny, &max_p);
 
     sim->nx = nx;
     sim->ny = ny;
@@ -276,6 +307,11 @@ bool fluid_sim_init(FluidSim *sim, SimQuality quality)
     return true;
 }
 
+bool fluid_sim_init(FluidSim *sim, SimQuality quality)
+{
+    return fluid_sim_init_aspect(sim, quality, 2.0f);
+}
+
 void fluid_sim_free(FluidSim *sim)
 {
     if (!sim) return;
@@ -320,14 +356,19 @@ void fluid_sim_free(FluidSim *sim)
     memset(sim, 0, sizeof(*sim));
 }
 
-bool fluid_sim_reconfigure(FluidSim *sim, SimQuality quality, SimPreset preset)
+bool fluid_sim_reconfigure_aspect(FluidSim *sim, SimQuality quality, SimPreset preset, float aspect)
 {
     const bool logo_en = sim->logo_obstacle_enabled;
     fluid_sim_free(sim);
-    if (!fluid_sim_init(sim, quality)) return false;
+    if (!fluid_sim_init_aspect(sim, quality, aspect)) return false;
     sim->logo_obstacle_enabled = logo_en;
     fluid_sim_load_preset(sim, preset);
     return true;
+}
+
+bool fluid_sim_reconfigure(FluidSim *sim, SimQuality quality, SimPreset preset)
+{
+    return fluid_sim_reconfigure_aspect(sim, quality, preset, 2.0f);
 }
 
 void fluid_sim_clear_user_walls(FluidSim *sim)
