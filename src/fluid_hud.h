@@ -2,6 +2,7 @@
 #define ASCIIUI_FLUID_HUD_H
 
 #include "ascii_grid.h"
+#include "fluid_render.h"
 #include "fluid_sim.h"
 #include "theme.h"
 
@@ -9,9 +10,23 @@
 
 typedef struct {
     SimTool active_tool;
+    char letter_char;
+    int letter_scale;
+    LetterBodyMode letter_mode;
+    FlowNodeKind flow_kind;
+
     bool prev_mouse_valid;
     float prev_gx;
     float prev_gy;
+    float last_type_mouse_x;
+    float last_type_mouse_y;
+    float type_cursor_gx;
+    float type_cursor_gy;
+    bool type_cursor_valid;
+
+    float limit_flash_timer;
+    FluidCursorPreview preview;
+
     double smoothed_sim_ms;
     double smoothed_rend_ms;
     bool vsync_enabled;

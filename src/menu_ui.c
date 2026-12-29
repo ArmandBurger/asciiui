@@ -6,7 +6,7 @@
 #include <string.h>
 
 #ifndef ASCIIUI_VERSION
-#define ASCIIUI_VERSION "1.0.0"
+#define ASCIIUI_VERSION "2.0.0"
 #endif
 
 enum {
@@ -101,15 +101,15 @@ static const SubmenuRowSpec k_sim_rows[] = {
     { ID_SIM_SPIGOT,    "SPIGOT FLOW",   ROW_SLIDER, 0, 100, 5, "%3d%%",NULL,        NULL,        false },
     { ID_SIM_GRAVITY,   "GRAVITY",       ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
     { ID_SIM_VISCOSITY, "VISCOSITY",     ROW_SLIDER, 0, 100, 4, "%3d%%",NULL,        NULL,        false },
-    { ID_SIM_LOGO_OBS,  "LOGO OBSTACLE", ROW_TOGGLE, 0, 1,   1, NULL,   "[1]  ON ",  "[0]  OFF",  false },
+    { ID_SIM_LOGO_OBS,  "HERO LETTERS",  ROW_TOGGLE, 0, 1,   1, NULL,   "[1]  ON ",  "[0]  OFF",  false },
     { ID_SIM_HUD,       "HUD TOOLBAR",   ROW_TOGGLE, 0, 1,   1, NULL,   "[1]  ON ",  "[0]  OFF",  false },
     { ID_SIM_PAUSE,     "SIM STATE",     ROW_TOGGLE, 0, 1,   1, NULL,   "[1] RUN  ", "[0] PAUSE", false }
 };
 
 static const ActionSpec k_sim_actions[] = {
-    { ACT_SIM_CLEAR_WALLS, "[ CLEAR WALLS ]", "[ CLEAR WALLS ]" },
-    { ACT_SIM_RESET,       "[ RESET SCENE ]", "[ RESET SCENE ]" },
-    { ACT_BACK,            "[ < BACK ]",      "[ ◄ BACK ]"      }
+    { ACT_SIM_CLEAR_WALLS, "[ CLEAR OBJECTS ]", "[ CLEAR OBJECTS ]" },
+    { ACT_SIM_RESET,       "[ RESET SCENE ]",   "[ RESET SCENE ]"   },
+    { ACT_BACK,            "[ < BACK ]",        "[ ◄ BACK ]"        }
 };
 
 static const SubmenuRowSpec k_settings_rows[] = {

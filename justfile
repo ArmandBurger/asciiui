@@ -89,11 +89,11 @@ build-windows:
 	ls -lh build/windows/asciiui.exe
 
 # Package self-contained Linux, Windows, and WASM release bundles -> dist/release/
-package-release version="v1.0.0": build-linux-portable build-windows build-wasm
+package-release version="v2.0.0": build-linux-portable build-windows build-wasm
 	just package-bundles {{version}}
 
 # Assemble release archives from already-built Linux, Windows, and WASM outputs
-package-bundles version="v1.0.0":
+package-bundles version="v2.0.0":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	ver="{{version}}"
@@ -197,7 +197,7 @@ serve-wasm port="8080": build-wasm
 bench:
 	mkdir -p build/bench
 	gcc -std=c17 -O3 -march=native -ffast-math -fopenmp -Isrc \
-		tools/bench_fluid.c src/fluid_sim.c src/fluid_mgpcg.c src/config.c -lm -o build/bench/bench_fluid
+		tools/bench_fluid.c src/fluid_sim.c src/fluid_mgpcg.c src/rigid_letters.c src/config.c -lm -o build/bench/bench_fluid
 	./build/bench/bench_fluid
 
 # Remove all build artifacts and dist output

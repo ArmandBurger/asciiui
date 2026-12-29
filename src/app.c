@@ -46,30 +46,11 @@ static void load_settings(AppSettings *settings)
     }
 }
 
-static void sync_logo_obstacle_sdf(App *app)
-{
-    const int cols = app->ui_grid.cols;
-    const int rows = app->ui_grid.rows;
-    uint8_t *mask = (uint8_t *)malloc((size_t)cols * (size_t)rows);
-    if (!mask) return;
-
-    ascii_art_fill_logo_mask(mask, cols, rows, app->settings.charset);
-    fluid_sim_set_logo_mask(&app->sim, mask, cols, rows);
-    free(mask);
-
-    app->last_logo_cols = cols;
-    app->last_logo_rows = rows;
-    app->last_logo_charset = app->settings.charset;
-    app->last_sim_nx = app->sim.nx;
-    app->last_sim_ny = app->sim.ny;
-}
-
 static void reconfigure_sim(App *app)
 {
     fluid_sim_reconfigure_aspect(&app->sim, app->settings.sim_quality,
                                  app->settings.sim_preset, current_viewport_aspect());
     fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
-    sync_logo_obstacle_sdf(app);
     fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
     fluid_render_reset_smoothing(&app->fluid_render);
 }
@@ -116,20 +97,9 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
         }
     }
 
-    /* Keep ASCIIUI logo obstacle SDF synchronized with the static UI grid */
-    const bool logo_needs_sync = (app->ui_grid.cols != app->last_logo_cols ||
-                                  app->ui_grid.rows != app->last_logo_rows ||
-                                  app->settings.charset != app->last_logo_charset ||
-                                  app->sim.nx != app->last_sim_nx ||
-                                  app->sim.ny != app->last_sim_ny);
-    if (logo_needs_sync &&
-        (!app->preset_loaded || (time_sec - app->last_logo_sdf_time) > 0.08)) {
-        sync_logo_obstacle_sdf(app);
-        app->last_logo_sdf_time = time_sec;
-        if (!app->preset_loaded) {
-            fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
-            app->preset_loaded = true;
-        }
+    if (!app->preset_loaded) {
+        fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+        app->preset_loaded = true;
     }
 }
 
@@ -141,11 +111,12 @@ static void process_requests(App *app)
         app->menu.request_sim_preset_reload = false;
     }
     if (app->menu.request_sim_clear_walls || app->hud.request_clear_walls) {
-        fluid_sim_clear_user_walls(&app->sim);
+        fluid_sim_clear_all_objects(&app->sim);
         app->menu.request_sim_clear_walls = false;
         app->hud.request_clear_walls = false;
     }
     if (app->menu.request_sim_preset_reload || app->hud.request_preset_reload) {
+        fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
         fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
         fluid_render_reset_smoothing(&app->fluid_render);
         app->menu.request_sim_preset_reload = false;
@@ -160,8 +131,13 @@ static void process_requests(App *app)
         app->hud.request_vsync_toggle = false;
     }
     if (app->menu.settings_dirty || app->hud.settings_changed) {
+        const bool logo_toggled = (app->sim.logo_obstacle_enabled != app->settings.sim_logo_obstacle);
         platform_sync_window_flags(&app->settings);
         fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
+        if (logo_toggled) {
+            fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+            fluid_render_reset_smoothing(&app->fluid_render);
+        }
         save_settings(&app->settings);
         app->menu.settings_dirty = false;
         app->hud.settings_changed = false;
@@ -194,7 +170,7 @@ static void compose_and_render(App *app, float dt, double time_sec)
     }
 
     fluid_render_to_grid(&app->fluid_render, &app->canvas_grid, &app->sim,
-                         &app->settings, palette, glyphs, dt);
+                         &app->settings, palette, glyphs, &app->hud.preview, dt);
 
     /* Pass 2: Static-size UI layer (hero wordmark, HUD toolbar, floating menu) */
     ascii_grid_clear(&app->ui_grid, BLANK);

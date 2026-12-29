@@ -18,9 +18,20 @@ void fluid_render_init(FluidRenderState *state);
 void fluid_render_free(FluidRenderState *state);
 void fluid_render_reset_smoothing(FluidRenderState *state);
 
-/* Projects the decoupled MAC-APIC fluid state & user walls onto the 2D ASCII cell grid */
+typedef struct {
+    bool active;
+    SimTool tool;
+    float gx, gy;
+    char letter_char;
+    int letter_scale;
+    LetterBodyMode letter_mode;
+    FlowNodeKind flow_kind;
+    bool at_limit;
+} FluidCursorPreview;
+
+/* Projects the decoupled MAC-APIC fluid state, walls, physics letters & flow nodes onto canvas_grid */
 void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidSim *sim,
                           const AppSettings *settings, const ThemePalette *palette,
-                          const GlyphSet *glyphs, float dt);
+                          const GlyphSet *glyphs, const FluidCursorPreview *preview, float dt);
 
 #endif /* ASCIIUI_FLUID_RENDER_H */

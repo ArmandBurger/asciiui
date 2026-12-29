@@ -123,7 +123,7 @@ static Color water_gradient_color(const ThemePalette *palette, float dens_n, flo
 
 void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidSim *sim,
                           const AppSettings *settings, const ThemePalette *palette,
-                          const GlyphSet *glyphs, float dt)
+                          const GlyphSet *glyphs, const FluidCursorPreview *preview, float dt)
 {
     if (!state || !grid || !sim || !settings || !palette || !glyphs) return;
 
@@ -151,6 +151,7 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
     const float *s_v = sim->v;
     const float *s_vort = sim->vorticity;
     const float *s_press = sim->pressure;
+    const float *s_foam = sim->impact_foam;
 
     const float step_x = (float)snx * inv_cols;
     const float step_y = (float)sny * inv_rows;
@@ -244,8 +245,21 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
 
             const float dens = state->smooth_dens[gidx];
             const float spd_n = state->smooth_speed[gidx];
+            const float foam = s_foam ? sample_field_bilinear(s_foam, snx, sny, gx, gy) : 0.0f;
 
             if (settings->sim_viz == SIM_VIZ_SURFACE_FOAM) {
+                /* High-impact spray / splash foam highlights on free crests & collisions */
+                if (foam > 0.36f && dens < 0.72f) {
+                    const int fcp = (foam > 0.74f)
+                        ? '*'
+                        : ((foam > 0.54f) ? (use_unicode ? 0x00B0 : 'o')
+                                          : (use_unicode ? 0x00B7 : '.'));
+                    const Color ffg = util_lerp_color(palette->water_crest, palette->water_foam,
+                                                      util_clamp01((foam - 0.30f) * 1.4f));
+                    ascii_grid_set(grid, c, r, fcp, ffg, cell_bg, CELL_FLAG_RAISED);
+                    continue;
+                }
+
                 if (settings->sim_palette == SIM_PALETTE_BRAILLE) {
                     if (dens < 0.03f) continue;
 
@@ -359,7 +373,7 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
         }
     }
 
-    /* Draw ASCII spigot nozzle graphic for active emitter presets */
+    /* Draw ASCII spigot nozzle graphic for active preset emitters */
     if (settings->sim_spigot_flow > 0) {
         if (settings->sim_preset == SIM_PRESET_LOGO_WATERFALL) {
             const char *nozzle = use_unicode ? "╚═╦═╝" : "+===+";
@@ -372,6 +386,147 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
                                palette->accent_text, palette->accent, CELL_FLAG_NONE);
             ascii_grid_put_str(grid, cols - 2, jr, use_unicode ? "◄═" : "<=",
                                palette->accent_text, palette->accent, CELL_FLAG_NONE);
+        }
+    }
+
+    /* 3. Render user-placed mini-spigots & drains */
+    for (int e = 0; e < FLUID_MAX_FLOW_EMITTERS; e++) {
+        const FluidFlowNode *em = &sim->emitters[e];
+        if (!em->active) continue;
+        const int ec = (int)roundf(em->gx * (float)cols / (float)snx);
+        const int er = (int)roundf(em->gy * (float)rows / (float)sny);
+        const char *tag = use_unicode ? "[▼]" : "[v]";
+        ascii_grid_put_str(grid, ec - 1, er, tag,
+                           palette->accent_text, palette->accent, CELL_FLAG_RAISED);
+    }
+    for (int d = 0; d < FLUID_MAX_FLOW_DRAINS; d++) {
+        const FluidFlowNode *dr = &sim->drains[d];
+        if (!dr->active) continue;
+        const int dc = (int)roundf(dr->gx * (float)cols / (float)snx);
+        const int dr_r = (int)roundf(dr->gy * (float)rows / (float)sny);
+        const char *tag = use_unicode ? "[◆]" : "[o]";
+        Color dbg = palette->panel_bg;
+        dbg.a = 235;
+        ascii_grid_put_str(grid, dc - 1, dr_r, tag,
+                           palette->accent, dbg, CELL_FLAG_RAISED);
+    }
+
+    /* 4. Render interactive variable-sized rigid physics ASCII letters */
+    const float cols_per_sim = (float)cols / (float)snx;
+    const float rows_per_sim = (float)rows / (float)sny;
+
+    for (int bi = 0; bi < FLUID_MAX_RIGID_LETTERS; bi++) {
+        const RigidLetter *b = &sim->letters.items[bi];
+        if (!b->active) continue;
+
+        const bool is_grabbed = (sim->letters.grab_active && sim->letters.grabbed_idx == bi);
+        const float ca = cosf(-b->angle);
+        const float sa = sinf(-b->angle);
+        const float half_p = 0.56f * b->pixel_size;
+
+        const int c0 = util_clamp_int((int)floorf((b->x - b->bound_r) * cols_per_sim) - 1, 0, cols - 1);
+        const int c1 = util_clamp_int((int)ceilf((b->x + b->bound_r) * cols_per_sim) + 1, 0, cols - 1);
+        const int r0 = util_clamp_int((int)floorf((b->y - b->bound_r) * rows_per_sim) - 1, 0, rows - 1);
+        const int r1 = util_clamp_int((int)ceilf((b->y + b->bound_r) * rows_per_sim) + 1, 0, rows - 1);
+
+        Color base_fg = palette->hero_fg;
+        int fill_cp = use_unicode ? glyphs->block_full : '#';
+        int edge_cp = use_unicode ? glyphs->shade_heavy : b->ch;
+
+        if (b->mode == LETTER_BODY_SINK) {
+            base_fg = util_lerp_color(palette->text_primary, palette->wall_fg, 0.45f);
+            fill_cp = use_unicode ? glyphs->shade_heavy : '@';
+            edge_cp = use_unicode ? glyphs->block_full : '#';
+        } else if (b->mode == LETTER_BODY_PIN) {
+            base_fg = palette->accent;
+            fill_cp = use_unicode ? glyphs->shade_heavy : '=';
+            edge_cp = use_unicode ? glyphs->block_full : '+';
+        }
+
+        if (is_grabbed) {
+            base_fg = palette->accent;
+        } else if (b->splash_flash > 0.05f) {
+            base_fg = util_lerp_color(base_fg, palette->hero_highlight, b->splash_flash * 0.85f);
+        }
+
+        for (int r = r0; r <= r1; r++) {
+            const float wy = ((float)r + 0.5f) * step_y;
+            const float dy = wy - b->y;
+            const int grow = r * cols;
+            for (int c = c0; c <= c1; c++) {
+                const float wx = ((float)c + 0.5f) * step_x;
+                const float dx = wx - b->x;
+                const float lx = dx * ca - dy * sa;
+                const float ly = dx * sa + dy * ca;
+
+                float min_d = 1000.0f;
+                for (int k = 0; k < b->cell_count; k++) {
+                    const float ex = fabsf(lx - b->cell_lx[k]) - half_p;
+                    const float ey = fabsf(ly - b->cell_ly[k]) - half_p;
+                    const float d = fmaxf(ex, ey);
+                    if (d < min_d) min_d = d;
+                }
+                if (min_d > 0.0f) continue;
+
+                const bool is_edge = (min_d > -0.28f * b->pixel_size);
+                int cp = is_edge ? edge_cp : fill_cp;
+                if (!use_unicode && !is_edge && b->mode == LETTER_BODY_FLOAT) {
+                    cp = (int)b->ch;
+                }
+                Color fg = is_edge ? util_lerp_color(base_fg, palette->hero_highlight, 0.35f) : base_fg;
+                ascii_grid_set(grid, c, r, cp, fg, grid->cells[grow + c].bg, CELL_FLAG_RAISED);
+            }
+        }
+    }
+
+    /* 5. Placement cursor preview ghost for LETTER & FLOW tools */
+    if (preview && preview->active) {
+        if (preview->tool == SIM_TOOL_LETTER) {
+            const uint8_t *lrows = rigid_letter_glyph_rows(preview->letter_char);
+            const float base_unit = (float)sny / 68.0f;
+            const float px = base_unit * (0.62f + 0.44f * (float)preview->letter_scale);
+            const float half_p = 0.54f * px;
+            const float half_w = 3.0f * px;
+            const float half_h = 4.0f * px;
+
+            const int c0 = util_clamp_int((int)floorf((preview->gx - half_w) * cols_per_sim), 0, cols - 1);
+            const int c1 = util_clamp_int((int)ceilf((preview->gx + half_w) * cols_per_sim), 0, cols - 1);
+            const int r0 = util_clamp_int((int)floorf((preview->gy - half_h) * rows_per_sim), 0, rows - 1);
+            const int r1 = util_clamp_int((int)ceilf((preview->gy + half_h) * rows_per_sim), 0, rows - 1);
+
+            Color ghost_fg = preview->at_limit ? (Color){ 235, 95, 85, 220 } : palette->accent;
+            ghost_fg.a = 175;
+            const int gcp = use_unicode ? glyphs->shade_light : (int)preview->letter_char;
+
+            for (int r = r0; r <= r1; r++) {
+                const float ly = ((float)r + 0.5f) * step_y - preview->gy;
+                const int grow = r * cols;
+                for (int c = c0; c <= c1; c++) {
+                    const float lx = ((float)c + 0.5f) * step_x - preview->gx;
+                    bool hit = false;
+                    for (int gr = 0; gr < 7 && !hit; gr++) {
+                        const float cy = ((float)gr - 3.0f) * px;
+                        if (fabsf(ly - cy) > half_p) continue;
+                        const uint8_t bits = lrows[gr];
+                        for (int gc = 0; gc < 5; gc++) {
+                            if ((bits & (1u << (4 - gc))) == 0) continue;
+                            const float cx = ((float)gc - 2.0f) * px;
+                            if (fabsf(lx - cx) <= half_p) { hit = true; break; }
+                        }
+                    }
+                    if (hit) {
+                        ascii_grid_set(grid, c, r, gcp, ghost_fg, grid->cells[grow + c].bg, CELL_FLAG_NONE);
+                    }
+                }
+            }
+        } else if (preview->tool == SIM_TOOL_FLOW) {
+            const int fc = (int)roundf(preview->gx * cols_per_sim);
+            const int fr = (int)roundf(preview->gy * rows_per_sim);
+            const char *tag = (preview->flow_kind == FLOW_NODE_SPIGOT)
+                ? (use_unicode ? "[▼]" : "[v]")
+                : (use_unicode ? "[◆]" : "[o]");
+            Color fg = preview->at_limit ? (Color){ 235, 95, 85, 220 } : palette->accent;
+            ascii_grid_put_str(grid, fc - 1, fr, tag, fg, BLANK, CELL_FLAG_NONE);
         }
     }
 }

@@ -10,7 +10,7 @@ static void bench_quality(SimQuality q)
     AppSettings s;
     settings_set_defaults(&s);
     s.sim_quality = q;
-    s.sim_preset = SIM_PRESET_LOGO_WATERFALL;
+    s.sim_preset = SIM_PRESET_FLOATING_LOGO;
 
     FluidSim sim;
     if (!fluid_sim_init(&sim, q)) {
@@ -18,12 +18,6 @@ static void bench_quality(SimQuality q)
         exit(1);
     }
 
-    uint8_t mask[160 * 60];
-    for (int i = 0; i < 160 * 60; i++) mask[i] = 0;
-    for (int r = 24; r < 30; r++) {
-        for (int c = 52; c < 108; c++) mask[r * 160 + c] = 1;
-    }
-    fluid_sim_set_logo_mask(&sim, mask, 160, 60);
     fluid_sim_load_preset(&sim, s.sim_preset);
 
     const float dt = 1.0f / 280.0f;

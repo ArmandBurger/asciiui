@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(asciiui VERSION 1.0.0 LANGUAGES C)
+project(asciiui VERSION 2.0.0 LANGUAGES C)
 
 option(ASCIIUI_PORTABLE "Build portable x86_64 binary without -march=native" OFF)
 
@@ -92,6 +92,7 @@ add_executable(asciiui
     src/ascii_art.c
     src/fluid_sim.c
     src/fluid_mgpcg.c
+    src/rigid_letters.c
     src/fluid_render.c
     src/fluid_hud.c
     src/menu_ui.c

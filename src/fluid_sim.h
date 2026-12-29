@@ -2,12 +2,26 @@
 #define ASCIIUI_FLUID_SIM_H
 
 #include "config.h"
+#include "rigid_letters.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
 #define FLUID_MAX_MG_LEVELS 8
 #define FLUID_P2G_STRIPS    16
+
+typedef enum {
+    FLOW_NODE_SPIGOT = 0,
+    FLOW_NODE_DRAIN  = 1
+} FlowNodeKind;
+
+typedef struct {
+    bool active;
+    FlowNodeKind kind;
+    float gx, gy;
+    float dir_x, dir_y;
+    float accum;
+} FluidFlowNode;
 
 typedef enum {
     FLUID_CELL_AIR = 0,
@@ -63,18 +77,27 @@ typedef struct {
     /* Cell-centered fields (nx * ny) */
     float *user_wall_sdf;
     float *logo_sdf;
+    float *rigid_sdf;
+    float *rigid_vx;
+    float *rigid_vy;
     float *solid_sdf;
     float *node_sdf; /* (nx + 1) * (ny + 1) */
     float *liquid_phi;
     float *density;
     float *pressure;
     float *vorticity;
+    float *impact_foam;
     float *pcg_r;
     float *pcg_z;
     float *pcg_p;
     float *pcg_ap;
     uint8_t *cell_type;
     uint8_t *wall_adj;
+
+    /* Interactive physics letters & placeable flow nodes (strictly capped) */
+    RigidLetterWorld letters;
+    FluidFlowNode emitters[FLUID_MAX_FLOW_EMITTERS];
+    FluidFlowNode drains[FLUID_MAX_FLOW_DRAINS];
 
     /* Matrix-free Geometric Multigrid hierarchy */
     int mg_levels;
@@ -102,8 +125,17 @@ bool fluid_sim_reconfigure_aspect(FluidSim *sim, SimQuality quality, SimPreset p
 
 void fluid_sim_load_preset(FluidSim *sim, SimPreset preset);
 void fluid_sim_clear_user_walls(FluidSim *sim);
+void fluid_sim_clear_all_objects(FluidSim *sim);
 void fluid_sim_set_logo_mask(FluidSim *sim, const uint8_t *solid_mask, int mask_w, int mask_h);
 void fluid_sim_set_logo_enabled(FluidSim *sim, bool enabled);
+
+/* Placeable spigots & drains (capped at FLUID_MAX_FLOW_EMITTERS / FLUID_MAX_FLOW_DRAINS) */
+int fluid_sim_add_emitter(FluidSim *sim, float gx, float gy);
+int fluid_sim_add_drain(FluidSim *sim, float gx, float gy);
+bool fluid_sim_remove_flow_node_near(FluidSim *sim, float gx, float gy, float radius);
+void fluid_sim_clear_flow_nodes(FluidSim *sim);
+int fluid_sim_emitter_count(const FluidSim *sim);
+int fluid_sim_drain_count(const FluidSim *sim);
 
 void fluid_sim_apply_stir(FluidSim *sim, float gx, float gy, float dvx, float dvy, float radius);
 void fluid_sim_paint_wall(FluidSim *sim, float gx, float gy, float radius, bool erase);

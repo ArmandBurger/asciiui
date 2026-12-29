@@ -28,7 +28,7 @@ void settings_set_defaults(AppSettings *settings)
     settings->decorated = false;
     settings->animations = true;
 
-    settings->sim_preset = SIM_PRESET_LOGO_WATERFALL;
+    settings->sim_preset = SIM_PRESET_FLOATING_LOGO;
     settings->sim_viz = SIM_VIZ_SURFACE_FOAM;
     settings->sim_palette = SIM_PALETTE_BRAILLE;
     settings->sim_quality = SIM_QUALITY_MED;
@@ -197,11 +197,14 @@ int shadow_depth_pixels(ShadowDepth depth)
 const char *sim_preset_name(SimPreset preset)
 {
     switch (preset) {
+        case SIM_PRESET_FLOATING_LOGO:  return "FLOATING LOGO";
+        case SIM_PRESET_LOGO_COLLAPSE:  return "LOGO COLLAPSE";
+        case SIM_PRESET_GLYPH_PACHINKO: return "GLYPH PACHINKO";
         case SIM_PRESET_DAM_BREAK:      return "DAM BREAK";
         case SIM_PRESET_LOGO_WATERFALL: return "LOGO WATERFALL";
         case SIM_PRESET_TWIN_JETS:      return "TWIN JETS";
         case SIM_PRESET_SLOSHING_TANK:  return "SLOSHING TANK";
-        default:                        return "LOGO WATERFALL";
+        default:                        return "FLOATING LOGO";
     }
 }
 
@@ -252,11 +255,13 @@ const char *sim_gravity_name(SimGravityMode grav)
 const char *sim_tool_name(SimTool tool)
 {
     switch (tool) {
-        case SIM_TOOL_STIR:  return "STIR";
-        case SIM_TOOL_WALL:  return "WALL";
-        case SIM_TOOL_POUR:  return "POUR";
-        case SIM_TOOL_ERASE: return "ERASE";
-        default:             return "STIR";
+        case SIM_TOOL_STIR:   return "STIR";
+        case SIM_TOOL_LETTER: return "LETTER";
+        case SIM_TOOL_FLOW:   return "FLOW";
+        case SIM_TOOL_WALL:   return "WALL";
+        case SIM_TOOL_POUR:   return "POUR";
+        case SIM_TOOL_ERASE:  return "ERASE";
+        default:              return "STIR";
     }
 }
 
@@ -264,23 +269,23 @@ void sim_quality_dims(SimQuality quality, int *out_nx, int *out_ny, int *out_max
 {
     int nx = 192;
     int ny = 96;
-    int max_p = 28000;
+    int max_p = 44000;
     if (quality == SIM_QUALITY_LOW) {
         nx = 128;
         ny = 64;
-        max_p = 14000;
+        max_p = 20000;
     } else if (quality == SIM_QUALITY_HIGH) {
         nx = 256;
         ny = 128;
-        max_p = 48000;
+        max_p = 76000;
     } else if (quality == SIM_QUALITY_ULTRA) {
         nx = 384;
         ny = 192;
-        max_p = 100000;
+        max_p = 160000;
     } else if (quality == SIM_QUALITY_EXTREME) {
         nx = 512;
         ny = 256;
-        max_p = 180000;
+        max_p = 260000;
     }
     if (out_nx) *out_nx = nx;
     if (out_ny) *out_ny = ny;

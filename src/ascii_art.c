@@ -21,18 +21,6 @@ static const char *const k_wordmark_unicode[6] = {
     "╚═╝  ╚═╝╚══════╝ ╚═════╝╚═╝╚═╝ ╚═════╝ ╚═╝"
 };
 
-static const char *const k_emblem_ascii[3] = {
-    "====\\   /====",
-    "===  <*>  ===",
-    "====/   \\===="
-};
-
-static const char *const k_emblem_unicode[3] = {
-    "════╗   ╔════",
-    "═══   ◆   ═══",
-    "════╝   ╚════"
-};
-
 void ascii_art_draw_backdrop_dots(AsciiGrid *grid, const AppSettings *settings,
                                   const ThemePalette *palette, float opacity_factor)
 {
@@ -55,91 +43,38 @@ CellRect ascii_art_draw_hero(AsciiGrid *grid, const AppSettings *settings,
 {
     CellRect prompt_rect = { 0, 0, 0, 0 };
     if (!grid || !settings || !palette || !glyphs) return prompt_rect;
+    (void)time_sec;
 
     const bool use_unicode = (settings->charset == CHARSET_UNICODE);
-    const char *const *wordmark = use_unicode ? k_wordmark_unicode : k_wordmark_ascii;
-    const char *const *emblem = use_unicode ? k_emblem_unicode : k_emblem_ascii;
-
-    const int logo_rows = 6;
-    const int logo_cols = GetCodepointCount(wordmark[0]);
-    const int emblem_rows = 3;
-    const int emblem_cols = GetCodepointCount(emblem[0]);
-
-    /* Total vertical block: emblem (3) + gap (1) + wordmark (6) + gap (2) + prompt (1) = 13 rows */
-    const int total_h = 13;
-    const int start_y = (grid->rows - total_h) / 2;
-    const int logo_x = (grid->cols - logo_cols) / 2;
-    const int logo_y = start_y + emblem_rows + 1;
-    const int emblem_x = (grid->cols - emblem_cols) / 2;
-
     const float alpha_scale = 1.0f - (dim_factor * 0.55f);
 
-    /* 1. Geometric diamond-bar emblem */
-    const Color emblem_fg = util_scale_alpha(palette->accent, alpha_scale);
-    for (int r = 0; r < emblem_rows; r++) {
-        const char *ptr = emblem[r];
-        int c = 0;
-        while (*ptr != '\0') {
-            int cp_size = 0;
-            const int cp = GetCodepointNext(ptr, &cp_size);
-            if (cp_size <= 0) break;
-            if (cp != ' ') {
-                ascii_grid_set(grid, emblem_x + c, start_y + r, cp,
-                               emblem_fg, BLANK, CELL_FLAG_RAISED);
-            }
-            c++;
-            ptr += cp_size;
-        }
-    }
-
-    /* 2. Raised ASCIIUI wordmark with subtle diagonal shimmer sweep */
-    const float cycle = (float)fmod(time_sec, 4.5);
-    const float sweep_pos = -10.0f + (cycle / 2.2f) * (float)(logo_cols + 24);
-
-    for (int r = 0; r < logo_rows; r++) {
-        const char *ptr = wordmark[r];
-        int c = 0;
-        while (*ptr != '\0') {
-            int cp_size = 0;
-            const int cp = GetCodepointNext(ptr, &cp_size);
-            if (cp_size <= 0) break;
-
-            if (cp != ' ') {
-                Color fg = palette->hero_fg;
-                if (settings->animations && cycle < 2.2f) {
-                    const float diag = (float)c + (float)r * 2.2f;
-                    const float dist = fabsf(diag - sweep_pos);
-                    if (dist < 6.0f) {
-                        const float k = 0.5f * (1.0f + cosf((dist / 6.0f) * 3.14159265f));
-                        fg = util_lerp_color(palette->hero_fg, palette->hero_highlight, k * 0.85f);
-                    }
-                }
-                fg = util_scale_alpha(fg, alpha_scale);
-                ascii_grid_set(grid, logo_x + c, logo_y + r, cp, fg, BLANK, CELL_FLAG_RAISED);
-            }
-            c++;
-            ptr += cp_size;
-        }
-    }
-
-    /* 3. Quiet inverted [ TAB / ESC ] MENU prompt pill below the wordmark */
+    /* Quiet top-docked [ TAB / ESC ] MENU pill so the floating physics ASCIIUI letters
+     * own the center canvas cleanly without overlap. */
     const char *prompt_label = use_unicode
         ? "  [ TAB / ESC ]  ──►  MENU  "
         : "  [ TAB / ESC ]  -->  MENU  ";
     const int prompt_w = GetCodepointCount(prompt_label);
     const int prompt_x = (grid->cols - prompt_w) / 2;
-    const int prompt_y = logo_y + logo_rows + 2;
+    const int prompt_y = (grid->rows >= 6) ? 1 : 0;
 
     Color pill_bg = prompt_hovered ? palette->accent : palette->panel_bg;
     Color pill_fg = prompt_hovered ? palette->accent_text : palette->text_primary;
-    pill_bg.a = (unsigned char)((prompt_hovered ? 245.0f : 220.0f) * alpha_scale);
+    pill_bg.a = (unsigned char)((prompt_hovered ? 245.0f : 215.0f) * alpha_scale);
     pill_fg = util_scale_alpha(pill_fg, alpha_scale);
 
     ascii_grid_put_str(grid, prompt_x, prompt_y, prompt_label, pill_fg, pill_bg, CELL_FLAG_NONE);
 
     if (alpha_scale > 0.5f) {
-        const Color tip_fg = util_scale_alpha(palette->stipple, 0.7f * alpha_scale);
-        ascii_grid_set(grid, prompt_x + prompt_w, prompt_y, glyphs->shade_med, tip_fg, BLANK, CELL_FLAG_NONE);
+        const Color flank_fg = util_scale_alpha(palette->accent, 0.78f * alpha_scale);
+        const char *flank_l = use_unicode ? "══ ◆ " : "== * ";
+        const char *flank_r = use_unicode ? " ◆ ══" : " * ==";
+        const int fw = GetCodepointCount(flank_l);
+        if (prompt_x - fw >= 1) {
+            ascii_grid_put_str(grid, prompt_x - fw, prompt_y, flank_l, flank_fg, BLANK, CELL_FLAG_RAISED);
+        }
+        if (prompt_x + prompt_w + fw < grid->cols - 1) {
+            ascii_grid_put_str(grid, prompt_x + prompt_w, prompt_y, flank_r, flank_fg, BLANK, CELL_FLAG_RAISED);
+        }
     }
 
     prompt_rect.x = prompt_x;

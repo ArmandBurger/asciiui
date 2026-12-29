@@ -54,69 +54,83 @@ static void rebuild_solid_geometry(FluidSim *sim)
 {
     const int nx = sim->nx;
     const int ny = sim->ny;
+    const int nxp = nx + 1;
+    const int nyp = ny + 1;
+    const int g_threads = fluid_omp_threads(4);
+    (void)g_threads;
 
-    /* 1. Combine outer domain walls, user-painted walls, and optional ASCIIUI logo SDF */
+    /* 1. Combine outer domain walls, user-painted walls, and active physics letters */
+    #pragma omp parallel for schedule(static) num_threads(g_threads) if (nx * ny >= 65536)
     for (int j = 0; j < ny; j++) {
+        const float d_top = (float)j - 0.5f;
+        const float d_bot = (float)(ny - 1 - j) - 0.5f;
+        const float dy_wall = fminf(d_top, d_bot);
+        const int row = j * nx;
         for (int i = 0; i < nx; i++) {
-            const int idx = j * nx + i;
+            const int idx = row + i;
             const float d_left = (float)i - 0.5f;
             const float d_right = (float)(nx - 1 - i) - 0.5f;
-            const float d_top = (float)j - 0.5f;
-            const float d_bot = (float)(ny - 1 - j) - 0.5f;
-            float d = fminf(fminf(d_left, d_right), fminf(d_top, d_bot));
+            float d = fminf(fminf(d_left, d_right), dy_wall);
 
             if (sim->user_wall_sdf[idx] < d) {
                 d = sim->user_wall_sdf[idx];
             }
-            if (sim->logo_obstacle_enabled && sim->logo_sdf[idx] < d) {
-                d = sim->logo_sdf[idx];
+            if (sim->rigid_sdf[idx] < d) {
+                d = sim->rigid_sdf[idx];
             }
             sim->solid_sdf[idx] = d;
         }
     }
 
     /* 2. Interpolate nodal SDF at grid corners (nx+1) x (ny+1) */
-    const int nxp = nx + 1;
-    const int nyp = ny + 1;
+    #pragma omp parallel for schedule(static) num_threads(g_threads) if (nx * ny >= 65536)
     for (int j = 0; j < nyp; j++) {
         const int j0 = clampi_val(j - 1, 0, ny - 1);
         const int j1 = clampi_val(j, 0, ny - 1);
+        const int r0 = j0 * nx;
+        const int r1 = j1 * nx;
+        const int nr = j * nxp;
         for (int i = 0; i < nxp; i++) {
             const int i0 = clampi_val(i - 1, 0, nx - 1);
             const int i1 = clampi_val(i, 0, nx - 1);
             const float s = 0.25f * (
-                sim->solid_sdf[j0 * nx + i0] +
-                sim->solid_sdf[j0 * nx + i1] +
-                sim->solid_sdf[j1 * nx + i0] +
-                sim->solid_sdf[j1 * nx + i1]
+                sim->solid_sdf[r0 + i0] +
+                sim->solid_sdf[r0 + i1] +
+                sim->solid_sdf[r1 + i0] +
+                sim->solid_sdf[r1 + i1]
             );
-            sim->node_sdf[j * nxp + i] = s;
+            sim->node_sdf[nr + i] = s;
         }
     }
 
     /* 3. Compute Variational Face-Aperture fractions theta_f in [0, 1] */
-    for (int j = 0; j < ny; j++) {
-        for (int i = 0; i <= nx; i++) {
-            const int u_idx = j * nxp + i;
-            if (i <= 1 || i >= nx - 1 || j == 0 || j == ny - 1) {
-                sim->u_theta[u_idx] = 0.0f;
-            } else {
-                const float pa = sim->node_sdf[j * nxp + i];
-                const float pb = sim->node_sdf[(j + 1) * nxp + i];
-                sim->u_theta[u_idx] = open_aperture_fraction(pa, pb);
+    #pragma omp parallel num_threads(g_threads) if (nx * ny >= 65536)
+    {
+        #pragma omp for schedule(static) nowait
+        for (int j = 0; j < ny; j++) {
+            for (int i = 0; i <= nx; i++) {
+                const int u_idx = j * nxp + i;
+                if (i <= 1 || i >= nx - 1 || j == 0 || j == ny - 1) {
+                    sim->u_theta[u_idx] = 0.0f;
+                } else {
+                    const float pa = sim->node_sdf[j * nxp + i];
+                    const float pb = sim->node_sdf[(j + 1) * nxp + i];
+                    sim->u_theta[u_idx] = open_aperture_fraction(pa, pb);
+                }
             }
         }
-    }
 
-    for (int j = 0; j <= ny; j++) {
-        for (int i = 0; i < nx; i++) {
-            const int v_idx = j * nx + i;
-            if (j <= 1 || j >= ny - 1 || i == 0 || i == nx - 1) {
-                sim->v_theta[v_idx] = 0.0f;
-            } else {
-                const float pa = sim->node_sdf[j * nxp + i];
-                const float pb = sim->node_sdf[j * nxp + (i + 1)];
-                sim->v_theta[v_idx] = open_aperture_fraction(pa, pb);
+        #pragma omp for schedule(static) nowait
+        for (int j = 0; j <= ny; j++) {
+            for (int i = 0; i < nx; i++) {
+                const int v_idx = j * nx + i;
+                if (j <= 1 || j >= ny - 1 || i == 0 || i == nx - 1) {
+                    sim->v_theta[v_idx] = 0.0f;
+                } else {
+                    const float pa = sim->node_sdf[j * nxp + i];
+                    const float pb = sim->node_sdf[j * nxp + (i + 1)];
+                    sim->v_theta[v_idx] = open_aperture_fraction(pa, pb);
+                }
             }
         }
     }
@@ -230,12 +244,16 @@ bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
 
     sim->user_wall_sdf = (float *)malloc(n_cells * sizeof(float));
     sim->logo_sdf = (float *)malloc(n_cells * sizeof(float));
+    sim->rigid_sdf = (float *)malloc(n_cells * sizeof(float));
+    sim->rigid_vx = (float *)calloc(n_cells, sizeof(float));
+    sim->rigid_vy = (float *)calloc(n_cells, sizeof(float));
     sim->solid_sdf = (float *)malloc(n_cells * sizeof(float));
     sim->node_sdf = (float *)malloc(n_nodes * sizeof(float));
     sim->liquid_phi = (float *)calloc(n_cells, sizeof(float));
     sim->density = (float *)calloc(n_cells, sizeof(float));
     sim->pressure = (float *)calloc(n_cells, sizeof(float));
     sim->vorticity = (float *)calloc(n_cells, sizeof(float));
+    sim->impact_foam = (float *)calloc(n_cells, sizeof(float));
     sim->pcg_r = (float *)calloc(n_cells, sizeof(float));
     sim->pcg_z = (float *)calloc(n_cells, sizeof(float));
     sim->pcg_p = (float *)calloc(n_cells, sizeof(float));
@@ -248,8 +266,11 @@ bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
         !sim->strip_indices ||
         !sim->u || !sim->u_w || !sim->u_theta || !sim->u_valid ||
         !sim->v || !sim->v_w || !sim->v_theta || !sim->v_valid ||
-        !sim->user_wall_sdf || !sim->logo_sdf || !sim->solid_sdf || !sim->node_sdf ||
+        !sim->user_wall_sdf || !sim->logo_sdf ||
+        !sim->rigid_sdf || !sim->rigid_vx || !sim->rigid_vy ||
+        !sim->solid_sdf || !sim->node_sdf ||
         !sim->liquid_phi || !sim->density || !sim->pressure || !sim->vorticity ||
+        !sim->impact_foam ||
         !sim->pcg_r || !sim->pcg_z || !sim->pcg_p || !sim->pcg_ap ||
         !sim->cell_type || !sim->wall_adj) {
         fluid_sim_free(sim);
@@ -259,7 +280,10 @@ bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
     for (size_t i = 0; i < n_cells; i++) {
         sim->user_wall_sdf[i] = 1000.0f;
         sim->logo_sdf[i] = 1000.0f;
+        sim->rigid_sdf[i] = 1000.0f;
     }
+
+    rigid_world_init(&sim->letters);
 
     /* Build Geometric Multigrid hierarchy down to ~12x6 or 8x4 */
     int lnx = nx;
@@ -310,12 +334,16 @@ void fluid_sim_free(FluidSim *sim)
 
     free(sim->user_wall_sdf);
     free(sim->logo_sdf);
+    free(sim->rigid_sdf);
+    free(sim->rigid_vx);
+    free(sim->rigid_vy);
     free(sim->solid_sdf);
     free(sim->node_sdf);
     free(sim->liquid_phi);
     free(sim->density);
     free(sim->pressure);
     free(sim->vorticity);
+    free(sim->impact_foam);
     free(sim->pcg_r);
     free(sim->pcg_z);
     free(sim->pcg_p);
@@ -352,6 +380,128 @@ void fluid_sim_clear_user_walls(FluidSim *sim)
         sim->user_wall_sdf[i] = 1000.0f;
     }
     sim->solid_dirty = true;
+}
+
+void fluid_sim_clear_flow_nodes(FluidSim *sim)
+{
+    if (!sim) return;
+    memset(sim->emitters, 0, sizeof(sim->emitters));
+    memset(sim->drains, 0, sizeof(sim->drains));
+}
+
+void fluid_sim_clear_all_objects(FluidSim *sim)
+{
+    if (!sim) return;
+    fluid_sim_clear_user_walls(sim);
+    fluid_sim_clear_flow_nodes(sim);
+    rigid_world_clear(&sim->letters);
+    if (sim->rigid_sdf) {
+        const int n = sim->nx * sim->ny;
+        for (int i = 0; i < n; i++) {
+            sim->rigid_sdf[i] = 1000.0f;
+            sim->rigid_vx[i] = 0.0f;
+            sim->rigid_vy[i] = 0.0f;
+        }
+    }
+    sim->solid_dirty = true;
+}
+
+int fluid_sim_emitter_count(const FluidSim *sim)
+{
+    if (!sim) return 0;
+    int c = 0;
+    for (int i = 0; i < FLUID_MAX_FLOW_EMITTERS; i++) {
+        if (sim->emitters[i].active) c++;
+    }
+    return c;
+}
+
+int fluid_sim_drain_count(const FluidSim *sim)
+{
+    if (!sim) return 0;
+    int c = 0;
+    for (int i = 0; i < FLUID_MAX_FLOW_DRAINS; i++) {
+        if (sim->drains[i].active) c++;
+    }
+    return c;
+}
+
+int fluid_sim_add_emitter(FluidSim *sim, float gx, float gy)
+{
+    if (!sim) return -1;
+    for (int i = 0; i < FLUID_MAX_FLOW_EMITTERS; i++) {
+        if (!sim->emitters[i].active) {
+            sim->emitters[i].active = true;
+            sim->emitters[i].kind = FLOW_NODE_SPIGOT;
+            sim->emitters[i].gx = clampf_val(gx, 3.0f, (float)sim->nx - 3.0f);
+            sim->emitters[i].gy = clampf_val(gy, 3.0f, (float)sim->ny - 3.0f);
+            sim->emitters[i].dir_x = 0.0f;
+            sim->emitters[i].dir_y = 1.0f;
+            sim->emitters[i].accum = 0.0f;
+            return i;
+        }
+    }
+    return -1;
+}
+
+int fluid_sim_add_drain(FluidSim *sim, float gx, float gy)
+{
+    if (!sim) return -1;
+    for (int i = 0; i < FLUID_MAX_FLOW_DRAINS; i++) {
+        if (!sim->drains[i].active) {
+            sim->drains[i].active = true;
+            sim->drains[i].kind = FLOW_NODE_DRAIN;
+            sim->drains[i].gx = clampf_val(gx, 3.0f, (float)sim->nx - 3.0f);
+            sim->drains[i].gy = clampf_val(gy, 3.0f, (float)sim->ny - 3.0f);
+            sim->drains[i].dir_x = 0.0f;
+            sim->drains[i].dir_y = 0.0f;
+            sim->drains[i].accum = 0.0f;
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool fluid_sim_remove_flow_node_near(FluidSim *sim, float gx, float gy, float radius)
+{
+    if (!sim || radius <= 0.0f) return false;
+    const float r2 = radius * radius;
+    float best_d2 = r2;
+    int best_kind = -1;
+    int best_idx = -1;
+
+    for (int i = 0; i < FLUID_MAX_FLOW_EMITTERS; i++) {
+        if (!sim->emitters[i].active) continue;
+        const float dx = sim->emitters[i].gx - gx;
+        const float dy = sim->emitters[i].gy - gy;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 <= best_d2) {
+            best_d2 = d2;
+            best_kind = 0;
+            best_idx = i;
+        }
+    }
+    for (int i = 0; i < FLUID_MAX_FLOW_DRAINS; i++) {
+        if (!sim->drains[i].active) continue;
+        const float dx = sim->drains[i].gx - gx;
+        const float dy = sim->drains[i].gy - gy;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 <= best_d2) {
+            best_d2 = d2;
+            best_kind = 1;
+            best_idx = i;
+        }
+    }
+
+    if (best_kind == 0) {
+        sim->emitters[best_idx].active = false;
+        return true;
+    }
+    if (best_kind == 1) {
+        sim->drains[best_idx].active = false;
+        return true;
+    }
+    return false;
 }
 
 void fluid_sim_set_logo_enabled(FluidSim *sim, bool enabled)
@@ -469,47 +619,138 @@ void fluid_sim_load_preset(FluidSim *sim, SimPreset preset)
 {
     if (!sim) return;
 
-    if (sim->solid_dirty) {
-        rebuild_solid_geometry(sim);
-    }
-
     sim->num_particles = 0;
     sim->recycle_cursor = 0;
     sim->emitter_accum = 0.0f;
     sim->gravity_tilt_x = 0.0f;
     sim->gravity_tilt_y = 1.0f;
 
+    rigid_world_clear(&sim->letters);
+    fluid_sim_clear_flow_nodes(sim);
+
+    const size_t n_cells = (size_t)sim->nx * (size_t)sim->ny;
     memset(sim->u, 0, (size_t)(sim->nx + 1) * (size_t)sim->ny * sizeof(float));
     memset(sim->v, 0, (size_t)sim->nx * (size_t)(sim->ny + 1) * sizeof(float));
-    memset(sim->pressure, 0, (size_t)sim->nx * (size_t)sim->ny * sizeof(float));
-    memset(sim->density, 0, (size_t)sim->nx * (size_t)sim->ny * sizeof(float));
-    memset(sim->vorticity, 0, (size_t)sim->nx * (size_t)sim->ny * sizeof(float));
+    memset(sim->pressure, 0, n_cells * sizeof(float));
+    memset(sim->density, 0, n_cells * sizeof(float));
+    memset(sim->vorticity, 0, n_cells * sizeof(float));
+    memset(sim->impact_foam, 0, n_cells * sizeof(float));
 
     const float nx = (float)sim->nx;
     const float ny = (float)sim->ny;
 
+    /* 1. Spawn preset physics letters & flow nodes BEFORE filling water so
+     *    particles never overlap inside solid letters on frame 0. */
     switch (preset) {
+        case SIM_PRESET_FLOATING_LOGO:
+            if (sim->logo_obstacle_enabled) {
+                rigid_world_spawn_word(&sim->letters, "ASCIIUI", 2, LETTER_BODY_FLOAT,
+                                       nx * 0.50f, ny * 0.49f, sim->nx, sim->ny, true, true);
+            }
+            break;
+
+        case SIM_PRESET_LOGO_COLLAPSE:
+            if (sim->logo_obstacle_enabled) {
+                rigid_world_spawn_word(&sim->letters, "ASCIIUI", 2, LETTER_BODY_FLOAT,
+                                       nx * 0.50f, ny * 0.19f, sim->nx, sim->ny, true, false);
+            }
+            break;
+
+        case SIM_PRESET_GLYPH_PACHINKO: {
+            /* Staggered pinned glyph pegs + 2 top mini-spigots + tumbling letters */
+            static const char k_pegs_top[4] = { '+', 'O', 'O', '+' };
+            static const char k_pegs_mid[3] = { '/', '+', '\\' };
+            for (int i = 0; i < 4; i++) {
+                const float px = nx * (0.20f + 0.20f * (float)i);
+                rigid_world_spawn(&sim->letters, k_pegs_top[i], 1, LETTER_BODY_PIN,
+                                  px, ny * 0.34f, sim->nx, sim->ny, false, false);
+            }
+            for (int i = 0; i < 3; i++) {
+                const float px = nx * (0.30f + 0.20f * (float)i);
+                rigid_world_spawn(&sim->letters, k_pegs_mid[i], 1, LETTER_BODY_PIN,
+                                  px, ny * 0.56f, sim->nx, sim->ny, false, false);
+            }
+            fluid_sim_add_emitter(sim, nx * 0.35f, ny * 0.08f);
+            fluid_sim_add_emitter(sim, nx * 0.65f, ny * 0.08f);
+            rigid_world_spawn_word(&sim->letters, "ASCII", 1, LETTER_BODY_FLOAT,
+                                   nx * 0.50f, ny * 0.16f, sim->nx, sim->ny, false, false);
+            break;
+        }
+
+        case SIM_PRESET_DAM_BREAK:
+            if (sim->logo_obstacle_enabled) {
+                rigid_world_spawn_word(&sim->letters, "WAVE", 2, LETTER_BODY_FLOAT,
+                                       nx * 0.66f, ny * 0.68f, sim->nx, sim->ny, false, false);
+            }
+            break;
+
+        case SIM_PRESET_LOGO_WATERFALL:
+            if (sim->logo_obstacle_enabled) {
+                rigid_world_spawn_word(&sim->letters, "ASCIIUI", 2, LETTER_BODY_PIN,
+                                       nx * 0.50f, ny * 0.48f, sim->nx, sim->ny, true, false);
+            }
+            break;
+
+        case SIM_PRESET_TWIN_JETS:
+            if (sim->logo_obstacle_enabled) {
+                rigid_world_spawn_word(&sim->letters, "XOX", 2, LETTER_BODY_FLOAT,
+                                       nx * 0.50f, ny * 0.48f, sim->nx, sim->ny, false, false);
+            }
+            break;
+
+        case SIM_PRESET_SLOSHING_TANK:
+            if (sim->logo_obstacle_enabled) {
+                rigid_world_spawn_word(&sim->letters, "ASCIIUI", 2, LETTER_BODY_FLOAT,
+                                       nx * 0.50f, ny * 0.52f, sim->nx, sim->ny, true, false);
+            }
+            break;
+
+        default:
+            break;
+    }
+
+    rigid_world_rasterize_sdf(&sim->letters, sim->nx, sim->ny,
+                              sim->rigid_sdf, sim->rigid_vx, sim->rigid_vy);
+    rebuild_solid_geometry(sim);
+
+    /* 2. Fill water volumes around spawned bodies */
+    switch (preset) {
+        case SIM_PRESET_FLOATING_LOGO:
+            /* Half-filled calm basin with floating ASCIIUI letters at the waterline */
+            fill_fluid_box(sim, 2.0f, ny * 0.51f, nx - 2.0f, ny - 2.0f, 0.0f, 0.0f, 2);
+            break;
+
+        case SIM_PRESET_LOGO_COLLAPSE:
+            /* Half-filled calm pool waiting for the title to splash in */
+            fill_fluid_box(sim, 2.0f, ny * 0.54f, nx - 2.0f, ny - 2.0f, 0.0f, 0.0f, 2);
+            break;
+
+        case SIM_PRESET_GLYPH_PACHINKO:
+            fill_fluid_box(sim, 2.0f, ny * 0.84f, nx - 2.0f, ny - 2.0f, 0.0f, 0.0f, 2);
+            fill_fluid_box(sim, nx * 0.30f, ny * 0.10f, nx * 0.40f, ny * 0.20f, 0.0f, 14.0f, 2);
+            fill_fluid_box(sim, nx * 0.60f, ny * 0.10f, nx * 0.70f, ny * 0.20f, 0.0f, 14.0f, 2);
+            break;
+
         case SIM_PRESET_DAM_BREAK:
             fill_fluid_box(sim, 2.0f, ny * 0.22f, nx * 0.34f, ny - 2.0f, 6.0f, 0.0f, 2);
             break;
 
         case SIM_PRESET_LOGO_WATERFALL:
-            /* Calm bottom basin + overhead active stream */
             fill_fluid_box(sim, 2.0f, ny * 0.84f, nx - 2.0f, ny - 2.0f, 0.0f, 0.0f, 2);
             fill_fluid_box(sim, nx * 0.44f, 3.0f, nx * 0.56f, ny * 0.22f, 0.0f, 18.0f, 2);
             break;
 
         case SIM_PRESET_TWIN_JETS:
-            fill_fluid_box(sim, 2.0f, ny * 0.86f, nx - 2.0f, ny - 2.0f, 0.0f, 0.0f, 2);
+            fill_fluid_box(sim, 2.0f, ny * 0.84f, nx - 2.0f, ny - 2.0f, 0.0f, 0.0f, 2);
             fill_fluid_box(sim, 4.0f, ny * 0.34f, nx * 0.16f, ny * 0.44f, 44.0f, -6.0f, 2);
             fill_fluid_box(sim, nx * 0.84f, ny * 0.34f, nx - 4.0f, ny * 0.44f, -44.0f, -6.0f, 2);
             break;
 
         case SIM_PRESET_SLOSHING_TANK:
-            for (int j = (int)(ny * 0.55f); j < sim->ny - 2; j++) {
+            for (int j = (int)(ny * 0.52f); j < sim->ny - 2; j++) {
                 for (int i = 2; i < sim->nx - 2; i++) {
                     const float t = (float)i / nx;
-                    const float surface = ny * (0.60f + 0.18f * cosf(t * 3.14159265f));
+                    const float surface = ny * (0.56f + 0.16f * cosf(t * 3.14159265f));
                     if ((float)j + 0.5f >= surface) {
                         fill_fluid_box(sim, (float)i, (float)j, (float)(i + 1), (float)(j + 1),
                                        12.0f * sinf(t * 3.14159265f), 0.0f, 2);
@@ -674,10 +915,23 @@ static void resolve_particle_solid_sdf(const FluidSim *sim, float *x, float *y, 
             *x = clampf_val(*x + gx * push, 1.55f, (float)nx - 1.55f);
             *y = clampf_val(*y + gy * push, 1.55f, (float)ny - 1.55f);
 
-            const float vn = (*vx) * gx + (*vy) * gy;
-            if (vn < 0.0f) {
-                *vx -= vn * gx;
-                *vy -= vn * gy;
+            const int ci = clampi_val((int)(*x), 0, nx - 1);
+            const int cj = clampi_val((int)(*y), 0, ny - 1);
+            const int cidx = cj * nx + ci;
+            float svx = 0.0f, svy = 0.0f;
+            if (sim->rigid_sdf[cidx] < 0.65f) {
+                svx = sim->rigid_vx[cidx];
+                svy = sim->rigid_vy[cidx];
+            }
+
+            const float vn_rel = (*vx - svx) * gx + (*vy - svy) * gy;
+            if (vn_rel < 0.0f) {
+                *vx -= vn_rel * gx;
+                *vy -= vn_rel * gy;
+                if (sim->rigid_sdf[cidx] < 0.65f) {
+                    *vx += (svx - *vx) * 0.18f;
+                    *vy += (svy - *vy) * 0.18f;
+                }
             }
         }
     }
@@ -799,14 +1053,47 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
 
     const double t0 = now_ms();
 
+    const int nx = sim->nx;
+    const int ny = sim->ny;
+    const int nxp = nx + 1;
+    const int n_cells = nx * ny;
+    const int n_u = nxp * ny;
+    const int n_v = nx * (ny + 1);
+
+    /* Compute gravity vector once for both fluid and rigid letters */
+    float g_mag = 56.0f * ((float)ny / 96.0f);
+    if (settings->sim_gravity == SIM_GRAV_ZERO) g_mag = 0.0f;
+    else if (settings->sim_gravity == SIM_GRAV_LOW) g_mag *= 0.4f;
+    else if (settings->sim_gravity == SIM_GRAV_HIGH) g_mag *= 1.8f;
+
+    const float grav_x = sim->gravity_tilt_x * g_mag;
+    const float grav_y = sim->gravity_tilt_y * g_mag;
+
+    /* 0. Decay impact foam & step dynamic rigid physics letters */
+    const float foam_decay = expf(-dt * 7.5f);
+    for (int i = 0; i < n_cells; i++) {
+        sim->impact_foam[i] *= foam_decay;
+        if (sim->impact_foam[i] < 0.01f) sim->impact_foam[i] = 0.0f;
+    }
+
+    if (sim->letters.count > 0) {
+        rigid_world_step(&sim->letters, nx, ny,
+                         sim->density, sim->u, sim->v,
+                         sim->user_wall_sdf, sim->impact_foam,
+                         grav_x, grav_y, dt);
+        rigid_world_rasterize_sdf(&sim->letters, nx, ny,
+                                  sim->rigid_sdf, sim->rigid_vx, sim->rigid_vy);
+        sim->solid_dirty = true;
+    }
+
     if (sim->solid_dirty) {
         rebuild_solid_geometry(sim);
     }
 
-    /* 1. Continuous preset emitters (Logo Waterfall & Twin Jets), resolution-scaled */
+    /* 1. Continuous preset emitters + user-placed mini-spigots (capped) */
+    const float res_scale = (float)nx / 192.0f;
     if (settings->sim_spigot_flow > 0) {
         const float flow = (float)settings->sim_spigot_flow / 100.0f;
-        const float res_scale = (float)sim->nx / 192.0f;
         const float rate = 268.0f * res_scale * res_scale * flow;
         sim->emitter_accum += rate * dt;
         const int to_spawn = (int)sim->emitter_accum;
@@ -814,29 +1101,89 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
 
         if (to_spawn > 0) {
             if (settings->sim_preset == SIM_PRESET_LOGO_WATERFALL) {
-                const float ex = (float)sim->nx * 0.5f;
+                const float ex = (float)nx * 0.5f;
                 const float ey = 2.5f + 1.0f * res_scale;
                 fluid_sim_emit_blob(sim, ex, ey, 0.0f, (18.0f + 18.0f * flow) * res_scale,
                                     2.2f * res_scale, to_spawn);
             } else if (settings->sim_preset == SIM_PRESET_TWIN_JETS) {
                 const int half = (to_spawn + 1) / 2;
-                const float ey = (float)sim->ny * 0.38f;
+                const float ey = (float)ny * 0.38f;
                 const float spd = (34.0f + 28.0f * flow) * res_scale;
                 const float margin = 2.5f + 1.2f * res_scale;
                 fluid_sim_emit_blob(sim, margin, ey, spd, -4.0f * res_scale,
                                     1.8f * res_scale, half);
-                fluid_sim_emit_blob(sim, (float)sim->nx - margin, ey, -spd, -4.0f * res_scale,
+                fluid_sim_emit_blob(sim, (float)nx - margin, ey, -spd, -4.0f * res_scale,
                                     1.8f * res_scale, half);
             }
         }
     }
 
-    const int nx = sim->nx;
-    const int ny = sim->ny;
-    const int nxp = nx + 1;
-    const int n_cells = nx * ny;
-    const int n_u = nxp * ny;
-    const int n_v = nx * (ny + 1);
+    /* User-placed mini-spigots (max FLUID_MAX_FLOW_EMITTERS = 4) */
+    {
+        const float user_flow = fmaxf(0.45f, (float)settings->sim_spigot_flow / 100.0f);
+        const float node_rate = 150.0f * res_scale * res_scale * user_flow;
+        for (int e = 0; e < FLUID_MAX_FLOW_EMITTERS; e++) {
+            FluidFlowNode *em = &sim->emitters[e];
+            if (!em->active) continue;
+            em->accum += node_rate * dt;
+            const int n_spawn = (int)em->accum;
+            em->accum -= (float)n_spawn;
+            if (n_spawn > 0) {
+                fluid_sim_emit_blob(sim, em->gx, em->gy + 1.2f * res_scale,
+                                    em->dir_x * 16.0f * res_scale,
+                                    em->dir_y * 22.0f * res_scale,
+                                    1.6f * res_scale, n_spawn);
+            }
+        }
+    }
+
+    /* User-placed drains (max FLUID_MAX_FLOW_DRAINS = 4): gentle suction + particle sink */
+    {
+        const float pull_r = 7.5f * res_scale;
+        const float pull_r2 = pull_r * pull_r;
+        const float core_r2 = (2.1f * res_scale) * (2.1f * res_scale);
+        bool has_drain = false;
+        for (int d = 0; d < FLUID_MAX_FLOW_DRAINS; d++) {
+            if (sim->drains[d].active) { has_drain = true; break; }
+        }
+        if (has_drain) {
+            int p = 0;
+            while (p < sim->num_particles) {
+                bool removed = false;
+                for (int d = 0; d < FLUID_MAX_FLOW_DRAINS; d++) {
+                    const FluidFlowNode *dr = &sim->drains[d];
+                    if (!dr->active) continue;
+                    const float dx = dr->gx - sim->px[p];
+                    const float dy = dr->gy - sim->py[p];
+                    const float dist2 = dx * dx + dy * dy;
+                    if (dist2 <= core_r2) {
+                        const int last = sim->num_particles - 1;
+                        sim->px[p] = sim->px[last];
+                        sim->py[p] = sim->py[last];
+                        sim->vx[p] = sim->vx[last];
+                        sim->vy[p] = sim->vy[last];
+                        sim->c00[p] = sim->c00[last];
+                        sim->c01[p] = sim->c01[last];
+                        sim->c10[p] = sim->c10[last];
+                        sim->c11[p] = sim->c11[last];
+                        sim->num_particles--;
+                        if (sim->recycle_cursor >= sim->num_particles && sim->num_particles > 0) {
+                            sim->recycle_cursor = 0;
+                        }
+                        removed = true;
+                        break;
+                    } else if (dist2 < pull_r2 && dist2 > 1e-4f) {
+                        const float dist = sqrtf(dist2);
+                        const float pull = (1.0f - dist / pull_r) * 140.0f * res_scale * dt;
+                        sim->vx[p] += (dx / dist) * pull;
+                        sim->vy[p] += (dy / dist) * pull;
+                    }
+                }
+                if (!removed) p++;
+            }
+        }
+    }
+
     const int n_p = sim->num_particles;
 
     /* 2. Zero MAC grid accumulators */
@@ -903,13 +1250,8 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     }
 
     /* 4. Normalize face velocities + classify cells + build smooth liquid_phi */
-    float g_mag = 56.0f * ((float)ny / 96.0f);
-    if (settings->sim_gravity == SIM_GRAV_ZERO) g_mag = 0.0f;
-    else if (settings->sim_gravity == SIM_GRAV_LOW) g_mag *= 0.4f;
-    else if (settings->sim_gravity == SIM_GRAV_HIGH) g_mag *= 1.8f;
-
-    const float gx = sim->gravity_tilt_x * g_mag;
-    const float gy = sim->gravity_tilt_y * g_mag;
+    const float gx = grav_x;
+    const float gy = grav_y;
 
     #pragma omp parallel num_threads(g_threads) if (n_cells >= 65536)
     {
@@ -1016,9 +1358,10 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
         }
     }
 
-    /* 7. Extrapolate face velocities across free surface + compute vorticity diagnostic */
+    /* 7. Extrapolate face velocities across free surface + compute vorticity & splash foam */
     extrapolate_velocities(sim);
 
+    const float splash_thresh = (float)ny * 0.34f;
     #pragma omp parallel for schedule(static) num_threads(g_threads) if (n_cells >= 65536)
     for (int j = 1; j < ny - 1; j++) {
         for (int i = 1; i < nx - 1; i++) {
@@ -1036,6 +1379,20 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
                 (sim->u[(j - 1) * nxp + i] + sim->u[(j - 1) * nxp + (i + 1)])
             ) * 0.5f;
             sim->vorticity[idx] = dv_dx - du_dy;
+
+            /* Highlight high-speed splashes at free surfaces or against walls/letters */
+            const bool near_air = (sim->cell_type[idx - nx] == FLUID_CELL_AIR ||
+                                   sim->cell_type[idx - 1] == FLUID_CELL_AIR ||
+                                   sim->cell_type[idx + 1] == FLUID_CELL_AIR);
+            if (near_air || sim->solid_sdf[idx] < 1.6f) {
+                const float cu = 0.5f * (sim->u[j * nxp + i] + sim->u[j * nxp + i + 1]);
+                const float cv = 0.5f * (sim->v[j * nx + i] + sim->v[(j + 1) * nx + i]);
+                const float cspd = hypotf(cu, cv);
+                if (cspd > splash_thresh) {
+                    const float f = clampf_val((cspd - splash_thresh) / (splash_thresh * 1.15f), 0.0f, 1.0f);
+                    if (f > sim->impact_foam[idx]) sim->impact_foam[idx] = f;
+                }
+            }
         }
     }
 

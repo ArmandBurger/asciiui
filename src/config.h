@@ -35,10 +35,13 @@ typedef enum {
 } BackdropMode;
 
 typedef enum {
-    SIM_PRESET_DAM_BREAK = 0,
-    SIM_PRESET_LOGO_WATERFALL = 1,
-    SIM_PRESET_TWIN_JETS = 2,
-    SIM_PRESET_SLOSHING_TANK = 3,
+    SIM_PRESET_FLOATING_LOGO = 0,
+    SIM_PRESET_LOGO_COLLAPSE = 1,
+    SIM_PRESET_GLYPH_PACHINKO = 2,
+    SIM_PRESET_DAM_BREAK = 3,
+    SIM_PRESET_LOGO_WATERFALL = 4,
+    SIM_PRESET_TWIN_JETS = 5,
+    SIM_PRESET_SLOSHING_TANK = 6,
     SIM_PRESET_COUNT
 } SimPreset;
 
@@ -76,9 +79,11 @@ typedef enum {
 
 typedef enum {
     SIM_TOOL_STIR = 0,
-    SIM_TOOL_WALL = 1,
-    SIM_TOOL_POUR = 2,
-    SIM_TOOL_ERASE = 3,
+    SIM_TOOL_LETTER = 1,
+    SIM_TOOL_FLOW = 2,
+    SIM_TOOL_WALL = 3,
+    SIM_TOOL_POUR = 4,
+    SIM_TOOL_ERASE = 5,
     SIM_TOOL_COUNT
 } SimTool;
 
