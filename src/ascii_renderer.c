@@ -655,25 +655,20 @@ static void draw_grid_slot(AsciiRenderer *renderer, const AsciiGrid *grid, int s
     EndBlendMode();
 }
 
-void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidSim *sim,
+static void update_fluid_ema_pass(AsciiRenderer *renderer, Texture2D raw_tex,
+                                  int sim_nx, int sim_ny,
                                   int grid_cols, int grid_rows,
                                   const AppSettings *settings, float dt)
 {
-    if (!renderer || !renderer->fluid_gpu_ready || !sim || !settings) return;
-    if (grid_cols < 1 || grid_rows < 1 || sim->nx < 2 || sim->ny < 2) return;
+    if (!renderer || !renderer->fluid_gpu_ready || raw_tex.id == 0 || !settings) return;
+    if (grid_cols < 1 || grid_rows < 1 || sim_nx < 2 || sim_ny < 2) return;
 
-    if (!ensure_fluid_raw_textures(renderer, sim->nx, sim->ny) ||
-        !ensure_fluid_ema_targets(renderer, grid_cols, grid_rows)) {
+    if (!ensure_fluid_ema_targets(renderer, grid_cols, grid_rows)) {
         renderer->fluid_gpu_ready = false;
         return;
     }
 
-    fluid_render_pack_gpu_field(sim, settings, renderer->buf_fluid_raw);
-
-    const int raw_slot = (renderer->fluid_raw_slot + 1) % ASCII_RENDERER_FLUID_SLOTS;
-    renderer->fluid_raw_slot = raw_slot;
-    const Rectangle raw_rect = { 0.0f, 0.0f, (float)sim->nx, (float)sim->ny };
-    UpdateTextureRec(renderer->tex_fluid_raw[raw_slot], raw_rect, renderer->buf_fluid_raw);
+    renderer->active_fluid_raw_tex = raw_tex;
 
     const float safe_dt = (dt > 0.0f && dt < 0.1f) ? dt : (1.0f / 280.0f);
     const float alpha_rise = !renderer->ema_valid ? 1.0f
@@ -693,7 +688,7 @@ void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidSim *sim,
 
     const float grid_v[2] = { (float)grid_cols, (float)grid_rows };
     const float prev_v[2] = { (float)prev_c, (float)prev_r };
-    const float sim_v[2] = { (float)sim->nx, (float)sim->ny };
+    const float sim_v[2] = { (float)sim_nx, (float)sim_ny };
     const float alpha_v[2] = { alpha_rise, alpha_fall };
 
     SetShaderValue(renderer->fluid_ema_shader, renderer->ema_loc_grid_size, grid_v, SHADER_UNIFORM_VEC2);
@@ -709,8 +704,7 @@ void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidSim *sim,
     rlSetBlendFactorsSeparate(RL_ONE, RL_ZERO, RL_ONE, RL_ZERO, RL_FUNC_ADD, RL_FUNC_ADD);
     BeginBlendMode(BLEND_CUSTOM_SEPARATE);
     BeginShaderMode(renderer->fluid_ema_shader);
-    SetShaderValueTexture(renderer->fluid_ema_shader, renderer->ema_loc_tex_raw,
-                          renderer->tex_fluid_raw[raw_slot]);
+    SetShaderValueTexture(renderer->fluid_ema_shader, renderer->ema_loc_tex_raw, raw_tex);
     SetShaderValueTexture(renderer->fluid_ema_shader, renderer->ema_loc_tex_prev,
                           renderer->fluid_ema_rt[src_ema].texture);
 
@@ -727,6 +721,37 @@ void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidSim *sim,
     renderer->ema_prev_cols = grid_cols;
     renderer->ema_prev_rows = grid_rows;
     renderer->ema_valid = true;
+}
+
+void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidSim *sim,
+                                  int grid_cols, int grid_rows,
+                                  const AppSettings *settings, float dt)
+{
+    if (!renderer || !renderer->fluid_gpu_ready || !sim || !settings) return;
+    if (grid_cols < 1 || grid_rows < 1 || sim->nx < 2 || sim->ny < 2) return;
+
+    if (!ensure_fluid_raw_textures(renderer, sim->nx, sim->ny)) {
+        renderer->fluid_gpu_ready = false;
+        return;
+    }
+
+    fluid_render_pack_gpu_field(sim, settings, renderer->buf_fluid_raw);
+
+    const int raw_slot = (renderer->fluid_raw_slot + 1) % ASCII_RENDERER_FLUID_SLOTS;
+    renderer->fluid_raw_slot = raw_slot;
+    const Rectangle raw_rect = { 0.0f, 0.0f, (float)sim->nx, (float)sim->ny };
+    UpdateTextureRec(renderer->tex_fluid_raw[raw_slot], raw_rect, renderer->buf_fluid_raw);
+
+    update_fluid_ema_pass(renderer, renderer->tex_fluid_raw[raw_slot],
+                          sim->nx, sim->ny, grid_cols, grid_rows, settings, dt);
+}
+
+void ascii_renderer_prepare_fluid_tex(AsciiRenderer *renderer, Texture2D raw_tex,
+                                      int sim_nx, int sim_ny,
+                                      int grid_cols, int grid_rows,
+                                      const AppSettings *settings, float dt)
+{
+    update_fluid_ema_pass(renderer, raw_tex, sim_nx, sim_ny, grid_cols, grid_rows, settings, dt);
 }
 
 void ascii_renderer_draw_fluid_canvas(AsciiRenderer *renderer, const AsciiGrid *overlay_grid,
@@ -885,7 +910,7 @@ void ascii_renderer_draw_fluid_canvas(AsciiRenderer *renderer, const AsciiGrid *
                               RL_FUNC_ADD, RL_FUNC_ADD);
     BeginBlendMode(BLEND_CUSTOM_SEPARATE);
     BeginShaderMode(fs);
-    SetShaderValueTexture(fs, renderer->fdraw_loc_tex_raw, renderer->tex_fluid_raw[renderer->fluid_raw_slot]);
+    SetShaderValueTexture(fs, renderer->fdraw_loc_tex_raw, renderer->active_fluid_raw_tex);
     SetShaderValueTexture(fs, renderer->fdraw_loc_tex_ema, renderer->fluid_ema_rt[renderer->ema_slot].texture);
     SetShaderValueTexture(fs, renderer->fdraw_loc_tex_overlay_meta, renderer->tex_meta[slot]);
 

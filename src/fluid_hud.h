@@ -49,6 +49,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
 /* Renders the slim Kernel Blueprint bottom toolbar + live 280Hz telemetry strip */
 void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
                     const AppSettings *settings, const ThemePalette *palette,
-                    const GlyphSet *glyphs, int current_fps, double rend_ms);
+                    const GlyphSet *glyphs, int current_fps, double rend_ms,
+                    bool using_gpu_solver);
 
 #endif /* ASCIIUI_FLUID_HUD_H */

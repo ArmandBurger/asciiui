@@ -79,6 +79,7 @@ const char *letter_body_mode_short(LetterBodyMode mode);
 void rigid_world_init(RigidLetterWorld *world);
 void rigid_world_clear(RigidLetterWorld *world);
 int rigid_world_count(const RigidLetterWorld *world);
+bool rigid_world_has_dynamic(const RigidLetterWorld *world);
 
 /* Returns spawned slot index [0..FLUID_MAX_RIGID_LETTERS-1], or -1 if at hard cap */
 int rigid_world_spawn(RigidLetterWorld *world, char ch, int scale, LetterBodyMode mode,
@@ -126,5 +127,16 @@ bool rigid_world_step(RigidLetterWorld *world,
                       float *impact_foam,
                       const RigidGravityField *grav,
                       float dt);
+
+/* Variant for GPU fluid solver: samples fluid (dens, vx, vy) from a compact
+ * downsampled RGBA8 probe buffer instead of full-resolution CPU MAC arrays. */
+bool rigid_world_step_probe(RigidLetterWorld *world,
+                            int nx, int ny,
+                            const uint8_t *probe_rgba,
+                            int probe_w, int probe_h,
+                            const float *solid_sdf,
+                            const float *user_wall_sdf,
+                            const RigidGravityField *grav,
+                            float dt);
 
 #endif /* ASCIIUI_RIGID_LETTERS_H */

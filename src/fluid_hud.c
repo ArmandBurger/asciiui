@@ -732,7 +732,8 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
 
 void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
                     const AppSettings *settings, const ThemePalette *palette,
-                    const GlyphSet *glyphs, int current_fps, double rend_ms)
+                    const GlyphSet *glyphs, int current_fps, double rend_ms,
+                    bool using_gpu_solver)
 {
     if (!hud || !grid || !sim || !settings || !palette || !glyphs) return;
     if (!settings->sim_hud_toolbar || grid->rows < 2) return;
@@ -764,21 +765,41 @@ void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
                  em_cnt, FLUID_MAX_FLOW_EMITTERS,
                  dr_cnt, FLUID_MAX_FLOW_DRAINS);
     } else if (platform_is_web()) {
-        snprintf(stats, sizeof(stats), " %3d FPS | %.1fms | %.1fk P | OBJ:%d/%d | [B:%s]%s ",
-                 current_fps,
-                 hud->smoothed_sim_ms,
-                 (double)sim->num_particles / 1000.0,
-                 obj_cnt, FLUID_MAX_RIGID_LETTERS,
-                 sim_palette_name(settings->sim_palette),
-                 settings->sim_paused ? " [PAUSED]" : "");
+        if (using_gpu_solver) {
+            snprintf(stats, sizeof(stats), " %3d FPS | %.1fms | GPU %dx%d | OBJ:%d/%d | [B:%s]%s ",
+                     current_fps,
+                     hud->smoothed_sim_ms,
+                     sim->nx, sim->ny,
+                     obj_cnt, FLUID_MAX_RIGID_LETTERS,
+                     sim_palette_name(settings->sim_palette),
+                     settings->sim_paused ? " [PAUSED]" : "");
+        } else {
+            snprintf(stats, sizeof(stats), " %3d FPS | %.1fms | %.1fk P | OBJ:%d/%d | [B:%s]%s ",
+                     current_fps,
+                     hud->smoothed_sim_ms,
+                     (double)sim->num_particles / 1000.0,
+                     obj_cnt, FLUID_MAX_RIGID_LETTERS,
+                     sim_palette_name(settings->sim_palette),
+                     settings->sim_paused ? " [PAUSED]" : "");
+        }
     } else {
-        snprintf(stats, sizeof(stats), " %3d FPS | %.1fms | %.1fk P | OBJ:%d/%d | [F:%s]%s ",
-                 current_fps,
-                 hud->smoothed_sim_ms,
-                 (double)sim->num_particles / 1000.0,
-                 obj_cnt, FLUID_MAX_RIGID_LETTERS,
-                 hud->vsync_enabled ? "VSYNC" : "UNCAP",
-                 settings->sim_paused ? " [PAUSED]" : "");
+        if (using_gpu_solver) {
+            snprintf(stats, sizeof(stats), " %3d FPS | %.1fms | GPU %dx%d | OBJ:%d/%d | [F:%s]%s ",
+                     current_fps,
+                     hud->smoothed_sim_ms,
+                     sim->nx, sim->ny,
+                     obj_cnt, FLUID_MAX_RIGID_LETTERS,
+                     hud->vsync_enabled ? "VSYNC" : "UNCAP",
+                     settings->sim_paused ? " [PAUSED]" : "");
+        } else {
+            snprintf(stats, sizeof(stats), " %3d FPS | %.1fms | %.1fk P | OBJ:%d/%d | [F:%s]%s ",
+                     current_fps,
+                     hud->smoothed_sim_ms,
+                     (double)sim->num_particles / 1000.0,
+                     obj_cnt, FLUID_MAX_RIGID_LETTERS,
+                     hud->vsync_enabled ? "VSYNC" : "UNCAP",
+                     settings->sim_paused ? " [PAUSED]" : "");
+        }
     }
 
     const int sw = GetCodepointCount(stats);

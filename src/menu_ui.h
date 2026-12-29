@@ -33,6 +33,7 @@ typedef struct {
     bool request_sim_reconfigure;
     bool request_sim_preset_reload;
     bool request_sim_clear_walls;
+    bool gpu_solver_available;
     bool hero_prompt_hovered;
     CellRect last_hero_prompt;
 } MenuState;

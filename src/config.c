@@ -28,6 +28,7 @@ void settings_set_defaults(AppSettings *settings)
     settings->decorated = false;
     settings->animations = true;
 
+    settings->sim_solver = SIM_SOLVER_GPU;
     settings->sim_preset = SIM_PRESET_FLOATING_LOGO;
     settings->sim_viz = SIM_VIZ_SURFACE_FOAM;
     settings->sim_palette = SIM_PALETTE_BRAILLE;
@@ -70,6 +71,8 @@ static void parse_line(AppSettings *settings, char *line)
         settings->decorated = (val != 0);
     } else if (strcmp(key, "animations") == 0) {
         settings->animations = (val != 0);
+    } else if (strcmp(key, "sim_solver") == 0) {
+        settings->sim_solver = (SimSolverMode)clamp_int(val, 0, SIM_SOLVER_COUNT - 1);
     } else if (strcmp(key, "sim_preset") == 0) {
         settings->sim_preset = (SimPreset)clamp_int(val, 0, SIM_PRESET_COUNT - 1);
     } else if (strcmp(key, "sim_viz") == 0) {
@@ -126,6 +129,7 @@ size_t settings_format_text(const AppSettings *settings, char *out, size_t out_c
                            "always_on_top=%d\n"
                            "decorated=%d\n"
                            "animations=%d\n"
+                           "sim_solver=%d\n"
                            "sim_preset=%d\n"
                            "sim_viz=%d\n"
                            "sim_palette=%d\n"
@@ -145,6 +149,7 @@ size_t settings_format_text(const AppSettings *settings, char *out, size_t out_c
                            settings->always_on_top ? 1 : 0,
                            settings->decorated ? 1 : 0,
                            settings->animations ? 1 : 0,
+                           (int)settings->sim_solver,
                            (int)settings->sim_preset,
                            (int)settings->sim_viz,
                            (int)settings->sim_palette,
@@ -196,6 +201,15 @@ int shadow_depth_pixels(ShadowDepth depth)
         case SHADOW_RAISED: return 3;
         case SHADOW_DEEP:   return 5;
         default:            return 3;
+    }
+}
+
+const char *sim_solver_name(SimSolverMode solver)
+{
+    switch (solver) {
+        case SIM_SOLVER_GPU: return "GPU FBO";
+        case SIM_SOLVER_CPU: return "CPU FLIP/PIC";
+        default:             return "GPU FBO";
     }
 }
 

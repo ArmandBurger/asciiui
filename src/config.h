@@ -61,6 +61,12 @@ typedef enum {
 } SimWaterPalette;
 
 typedef enum {
+    SIM_SOLVER_GPU = 0,
+    SIM_SOLVER_CPU = 1,
+    SIM_SOLVER_COUNT
+} SimSolverMode;
+
+typedef enum {
     SIM_QUALITY_LOW = 0,     /* 128 x 64 */
     SIM_QUALITY_MED = 1,     /* 192 x 96 */
     SIM_QUALITY_HIGH = 2,    /* 256 x 128 */
@@ -109,6 +115,7 @@ typedef struct {
     bool animations;
 
     /* Fluid simulation settings */
+    SimSolverMode sim_solver;
     SimPreset sim_preset;
     SimVizMode sim_viz;
     SimWaterPalette sim_palette;
@@ -131,6 +138,7 @@ const char *shadow_depth_name(ShadowDepth depth);
 const char *backdrop_mode_name(BackdropMode mode);
 int shadow_depth_pixels(ShadowDepth depth);
 
+const char *sim_solver_name(SimSolverMode solver);
 const char *sim_preset_name(SimPreset preset);
 const char *sim_viz_name(SimVizMode viz);
 const char *sim_palette_name(SimWaterPalette pal);

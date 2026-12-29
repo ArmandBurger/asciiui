@@ -2,6 +2,7 @@
 #include "util.h"
 
 #include <emscripten/emscripten.h>
+#include <emscripten/html5_webgl.h>
 
 static int g_web_resize_pending = 0;
 static int g_web_vw = 1280;
@@ -43,6 +44,14 @@ bool platform_init_window(const AppSettings *settings, const char *title)
         return false;
     }
     SetExitKey(KEY_NULL);
+
+    /* Enable WebGL2 float/half-float FBO extensions for GPU ping-pong fluid solver */
+    EMSCRIPTEN_WEBGL_CONTEXT_HANDLE gl_ctx = emscripten_webgl_get_current_context();
+    if (gl_ctx > 0) {
+        emscripten_webgl_enable_extension(gl_ctx, "EXT_color_buffer_float");
+        emscripten_webgl_enable_extension(gl_ctx, "EXT_color_buffer_half_float");
+        emscripten_webgl_enable_extension(gl_ctx, "OES_texture_float_linear");
+    }
     return true;
 }
 

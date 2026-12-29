@@ -245,6 +245,16 @@ int rigid_world_count(const RigidLetterWorld *world)
     return c;
 }
 
+bool rigid_world_has_dynamic(const RigidLetterWorld *world)
+{
+    if (!world || world->count == 0) return false;
+    for (int i = 0; i < FLUID_MAX_RIGID_LETTERS; i++) {
+        const RigidLetter *b = &world->items[i];
+        if (b->active && b->mode != LETTER_BODY_PIN) return true;
+    }
+    return false;
+}
+
 int rigid_world_spawn(RigidLetterWorld *world, char ch, int scale, LetterBodyMode mode,
                       float gx, float gy, int sim_nx, int sim_ny,
                       bool is_hero, bool float_tethered)
@@ -605,20 +615,43 @@ static inline void eval_gravity_at(const RigidGravityField *grav, float wx, floa
     if (out_dist) *out_dist = sqrtf(d2);
 }
 
-bool rigid_world_step(RigidLetterWorld *world,
-                      int nx, int ny,
-                      const float *density,
-                      const float *u,
-                      const float *v,
-                      const float *solid_sdf,
-                      const float *user_wall_sdf,
-                      float *impact_foam,
-                      const RigidGravityField *grav,
-                      float dt)
+static inline void sample_probe_rgba(const uint8_t *probe, int pw, int ph,
+                                     int nx, int ny, float wx, float wy,
+                                     float vel_scale,
+                                     float *out_d, float *out_u, float *out_v)
+{
+    if (!probe || pw <= 0 || ph <= 0) {
+        *out_d = 0.0f;
+        *out_u = 0.0f;
+        *out_v = 0.0f;
+        return;
+    }
+    const int pi = clampi_r((int)(wx * (float)pw / (float)nx), 0, pw - 1);
+    const int pj = clampi_r((int)(wy * (float)ph / (float)ny), 0, ph - 1);
+    const uint8_t *px = probe + (pj * pw + pi) * 4;
+    *out_d = (float)px[0] * (1.6f / 255.0f);
+    *out_u = ((float)px[1] - 128.0f) * (vel_scale / 127.0f);
+    *out_v = ((float)px[2] - 128.0f) * (vel_scale / 127.0f);
+}
+
+static bool rigid_world_step_impl(RigidLetterWorld *world,
+                                  int nx, int ny,
+                                  const float *density,
+                                  const float *u,
+                                  const float *v,
+                                  const uint8_t *probe_rgba,
+                                  int probe_w, int probe_h,
+                                  const float *solid_sdf,
+                                  const float *user_wall_sdf,
+                                  float *impact_foam,
+                                  const RigidGravityField *grav,
+                                  float dt)
 {
     if (!world || !grav || world->count == 0 || dt <= 0.0f) return false;
 
     const int nxp = nx + 1;
+    const bool use_probe = (probe_rgba != NULL && probe_w > 0 && probe_h > 0);
+    const float probe_vel_scale = fmaxf(14.0f, (float)nx * 0.26f);
     const float max_lin_v = (float)nx * 0.70f;
     const float max_omega = 10.0f;
     const float unif_g_mag = fast_hypot_r(grav->gx, grav->gy);
@@ -685,13 +718,21 @@ bool rigid_world_step(RigidLetterWorld *world,
                 if (solid_sdf && solid_sdf[sidx] <= 0.0f) continue;
 
                 open_cnt++;
-                const float ds = density[sidx];
+                float ds = 0.0f, su = 0.0f, sv = 0.0f;
+                if (use_probe) {
+                    sample_probe_rgba(probe_rgba, probe_w, probe_h, nx, ny, sx, sy,
+                                      probe_vel_scale, &ds, &su, &sv);
+                } else if (density && u && v) {
+                    ds = density[sidx];
+                    if (ds > 0.25f) {
+                        su = 0.5f * (u[sj * nxp + si] + u[sj * nxp + si + 1]);
+                        sv = 0.5f * (v[sj * nx + si] + v[(sj + 1) * nx + si]);
+                    }
+                }
                 const float f_cell = clampf_r(ds / 0.90f, 0.0f, 1.0f);
                 fill_sum += f_cell;
                 if (ds > 0.25f) {
                     wet_cnt++;
-                    const float su = 0.5f * (u[sj * nxp + si] + u[sj * nxp + si + 1]);
-                    const float sv = 0.5f * (v[sj * nx + si] + v[(sj + 1) * nx + si]);
                     fu_sum += su * f_cell;
                     fv_sum += sv * f_cell;
                     w_sum += f_cell;
@@ -737,8 +778,16 @@ bool rigid_world_step(RigidLetterWorld *world,
                                          bx2 < 2.2f || bx2 > (float)nx - 2.2f ||
                                          by2 < 2.2f || by2 > (float)ny - 2.2f);
                 const bool near_core = (grav->is_point && g_dist <= support_dist + 2.0f);
-                const float d_b1 = sample_grid(density, nx, ny, bx1, by1);
-                const float d_b2 = sample_grid(density, nx, ny, bx2, by2);
+                float d_b1 = 0.0f, d_b2 = 0.0f, dummy_u = 0.0f, dummy_v = 0.0f;
+                if (use_probe) {
+                    sample_probe_rgba(probe_rgba, probe_w, probe_h, nx, ny, bx1, by1,
+                                      probe_vel_scale, &d_b1, &dummy_u, &dummy_v);
+                    sample_probe_rgba(probe_rgba, probe_w, probe_h, nx, ny, bx2, by2,
+                                      probe_vel_scale, &d_b2, &dummy_u, &dummy_v);
+                } else if (density) {
+                    d_b1 = sample_grid(density, nx, ny, bx1, by1);
+                    d_b2 = sample_grid(density, nx, ny, bx2, by2);
+                }
                 const float s_b1 = solid_sdf ? sample_grid(solid_sdf, nx, ny, bx1, by1) : 1.0f;
                 const float d_sup = fmaxf(d_b1, d_b2);
                 if (near_floor || near_core || s_b1 <= 0.0f) {
@@ -780,12 +829,14 @@ bool rigid_world_step(RigidLetterWorld *world,
             torque += rx * tfy - ry * tfx;
 
             /* Impact foam on fast splash entry */
-            if (impact_foam && rspd > (float)ny * 0.24f) {
-                const int ci = clampi_r((int)wx, 1, nx - 2);
-                const int cj = clampi_r((int)wy, 1, ny - 2);
+            if (rspd > (float)ny * 0.24f) {
                 const float intensity = clampf_r((rspd - (float)ny * 0.24f) / ((float)ny * 0.45f), 0.0f, 1.0f);
-                if (intensity > impact_foam[cj * nx + ci]) {
-                    impact_foam[cj * nx + ci] = intensity;
+                if (impact_foam) {
+                    const int ci = clampi_r((int)wx, 1, nx - 2);
+                    const int cj = clampi_r((int)wy, 1, ny - 2);
+                    if (intensity > impact_foam[cj * nx + ci]) {
+                        impact_foam[cj * nx + ci] = intensity;
+                    }
                 }
                 if (intensity > b->splash_flash) {
                     b->splash_flash = intensity;
@@ -1022,4 +1073,34 @@ bool rigid_world_step(RigidLetterWorld *world,
     }
 
     return true;
+}
+
+bool rigid_world_step(RigidLetterWorld *world,
+                      int nx, int ny,
+                      const float *density,
+                      const float *u,
+                      const float *v,
+                      const float *solid_sdf,
+                      const float *user_wall_sdf,
+                      float *impact_foam,
+                      const RigidGravityField *grav,
+                      float dt)
+{
+    return rigid_world_step_impl(world, nx, ny, density, u, v,
+                                 NULL, 0, 0,
+                                 solid_sdf, user_wall_sdf, impact_foam, grav, dt);
+}
+
+bool rigid_world_step_probe(RigidLetterWorld *world,
+                            int nx, int ny,
+                            const uint8_t *probe_rgba,
+                            int probe_w, int probe_h,
+                            const float *solid_sdf,
+                            const float *user_wall_sdf,
+                            const RigidGravityField *grav,
+                            float dt)
+{
+    return rigid_world_step_impl(world, nx, ny, NULL, NULL, NULL,
+                                 probe_rgba, probe_w, probe_h,
+                                 solid_sdf, user_wall_sdf, NULL, grav, dt);
 }

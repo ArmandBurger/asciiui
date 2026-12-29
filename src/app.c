@@ -46,12 +46,25 @@ static void load_settings(AppSettings *settings)
     }
 }
 
+static inline bool app_using_gpu_solver(const App *app)
+{
+    return app &&
+           app->settings.sim_solver == SIM_SOLVER_GPU &&
+           app->gpu_sim.ready &&
+           app->renderer.fluid_gpu_ready;
+}
+
 static void reconfigure_sim(App *app)
 {
     fluid_sim_reconfigure_aspect(&app->sim, app->settings.sim_quality,
                                  app->settings.sim_preset, current_viewport_aspect());
     fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
     fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+    if (app_using_gpu_solver(app)) {
+        fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim);
+    } else {
+        app->gpu_sim.synced = false;
+    }
     fluid_render_reset_smoothing(&app->fluid_render);
     ascii_renderer_reset_fluid_ema(&app->renderer);
 }
@@ -100,6 +113,9 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
 
     if (!app->preset_loaded) {
         fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+        if (app_using_gpu_solver(app)) {
+            fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim);
+        }
         app->preset_loaded = true;
     }
 }
@@ -119,6 +135,11 @@ static void process_requests(App *app)
     if (app->menu.request_sim_preset_reload || app->hud.request_preset_reload) {
         fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
         fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+        if (app_using_gpu_solver(app)) {
+            fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim);
+        } else {
+            app->gpu_sim.synced = false;
+        }
         fluid_render_reset_smoothing(&app->fluid_render);
         ascii_renderer_reset_fluid_ema(&app->renderer);
         app->menu.request_sim_preset_reload = false;
@@ -134,10 +155,27 @@ static void process_requests(App *app)
     }
     if (app->menu.settings_dirty || app->hud.settings_changed) {
         const bool logo_toggled = (app->sim.logo_obstacle_enabled != app->settings.sim_logo_obstacle);
+        const bool solver_toggled = (app->last_solver_mode != app->settings.sim_solver);
         platform_sync_window_flags(&app->settings);
         fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
         if (logo_toggled) {
             fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+            if (app_using_gpu_solver(app)) {
+                fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim);
+            } else {
+                app->gpu_sim.synced = false;
+            }
+            fluid_render_reset_smoothing(&app->fluid_render);
+            ascii_renderer_reset_fluid_ema(&app->renderer);
+        } else if (solver_toggled) {
+            app->last_solver_mode = app->settings.sim_solver;
+            if (app_using_gpu_solver(app)) {
+                fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim);
+            } else {
+                /* Reload clean particle distribution when switching back to CPU FLIP/PIC */
+                fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+                app->gpu_sim.synced = false;
+            }
             fluid_render_reset_smoothing(&app->fluid_render);
             ascii_renderer_reset_fluid_ema(&app->renderer);
         }
@@ -166,13 +204,24 @@ static void compose_and_render(App *app, float dt, double time_sec)
                               &clear_color, &grid_bg, &dot_opacity);
 
     /* Pass 1: Scaled simulation & sparse canvas overlays */
+    const bool using_gpu = app_using_gpu_solver(app);
     if (app->renderer.fluid_gpu_ready) {
-        /* GPU fluid path: pack raw field & update 16-bit EMA FBO before BeginDrawing() */
-        ascii_renderer_prepare_fluid(&app->renderer, &app->sim,
-                                     app->canvas_grid.cols, app->canvas_grid.rows,
-                                     &app->settings, dt);
-    }
-    if (app->renderer.fluid_gpu_ready) {
+        if (using_gpu) {
+            if (app->settings.sim_viz != app->last_viz_mode) {
+                fluid_gpu_repack(&app->gpu_sim, app->settings.sim_viz);
+                app->last_viz_mode = app->settings.sim_viz;
+            }
+            ascii_renderer_prepare_fluid_tex(&app->renderer,
+                                             fluid_gpu_output_texture(&app->gpu_sim),
+                                             app->sim.nx, app->sim.ny,
+                                             app->canvas_grid.cols, app->canvas_grid.rows,
+                                             &app->settings, dt);
+        } else {
+            /* CPU solver + GPU renderer: pack raw field & update 16-bit EMA FBO */
+            ascii_renderer_prepare_fluid(&app->renderer, &app->sim,
+                                         app->canvas_grid.cols, app->canvas_grid.rows,
+                                         &app->settings, dt);
+        }
         ascii_grid_clear(&app->canvas_grid, BLANK);
         fluid_render_overlays_to_grid(&app->canvas_grid, &app->sim,
                                       &app->settings, palette, glyphs, &app->hud.preview);
@@ -194,7 +243,7 @@ static void compose_and_render(App *app, float dt, double time_sec)
 
     if (app->menu.screen == MENU_CLOSED) {
         fluid_hud_draw(&app->hud, &app->ui_grid, &app->sim, &app->settings, palette, glyphs,
-                       GetFPS(), app->last_rend_ms);
+                       GetFPS(), app->last_rend_ms, using_gpu);
     }
 
     menu_ui_draw(&app->menu, &app->ui_grid, &app->settings, palette, glyphs, time_sec);
@@ -235,6 +284,8 @@ bool app_init(App *app)
     ascii_renderer_init(&app->renderer);
     if (!app->renderer.gpu_ready) {
         platform_notify_render_error();
+    } else if (app->renderer.fluid_gpu_ready) {
+        fluid_gpu_init(&app->gpu_sim);
     }
 
     if (!fluid_sim_init_aspect(&app->sim, app->settings.sim_quality, current_viewport_aspect())) {
@@ -245,6 +296,9 @@ bool app_init(App *app)
     fluid_render_init(&app->fluid_render);
     fluid_hud_init(&app->hud);
     menu_ui_init(&app->menu);
+    app->menu.gpu_solver_available = (app->gpu_sim.ready && app->renderer.fluid_gpu_ready);
+    app->last_solver_mode = app->settings.sim_solver;
+    app->last_viz_mode = app->settings.sim_viz;
 
     app->last_logo_cols = -1;
     app->last_logo_rows = -1;
@@ -326,7 +380,13 @@ void app_frame(void *ctx)
     process_requests(app);
 
     if (!app->settings.sim_paused) {
-        fluid_sim_step(&app->sim, &app->settings, fminf(dt, 1.0f / 100.0f));
+        const float step_dt = fminf(dt, 1.0f / 100.0f);
+        if (app_using_gpu_solver(app)) {
+            fluid_gpu_step(&app->gpu_sim, &app->sim, &app->settings, step_dt);
+            app->last_viz_mode = app->settings.sim_viz;
+        } else {
+            fluid_sim_step(&app->sim, &app->settings, step_dt);
+        }
     }
 
     compose_and_render(app, dt, time_sec);
@@ -341,6 +401,7 @@ bool app_should_exit(void *ctx)
 void app_shutdown(App *app)
 {
     if (!app) return;
+    fluid_gpu_free(&app->gpu_sim);
     fluid_render_free(&app->fluid_render);
     fluid_sim_free(&app->sim);
     ascii_renderer_free(&app->renderer);

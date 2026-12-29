@@ -25,7 +25,8 @@ typedef enum {
 
 typedef enum {
     /* Simulation rows */
-    ID_SIM_PRESET = 0,
+    ID_SIM_SOLVER = 0,
+    ID_SIM_PRESET,
     ID_SIM_VIZ,
     ID_SIM_PALETTE,
     ID_SIM_QUALITY,
@@ -92,9 +93,10 @@ typedef struct {
 #define CYCLE_ARROW_W  3
 #define CYCLE_TEXT_W   19
 #define CYCLE_TOTAL_W  (CYCLE_ARROW_W + CYCLE_TEXT_W + CYCLE_ARROW_W)
-#define MAX_SUB_ROWS   12
+#define MAX_SUB_ROWS   14
 
 static const SubmenuRowSpec k_sim_rows[] = {
+    { ID_SIM_SOLVER,    "SOLVER ENGINE", ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
     { ID_SIM_PRESET,    "PRESET SCENE",  ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
     { ID_SIM_VIZ,       "VISUALIZER",    ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
     { ID_SIM_PALETTE,   "WATER PALETTE", ROW_CYCLE,  0, 0,   1, NULL,   NULL,        NULL,        false },
@@ -143,13 +145,16 @@ static int collect_visible_rows(const SubmenuRowSpec *src, int src_count,
     return n;
 }
 
-static SubmenuLayout get_submenu_layout(MenuScreen screen)
+static SubmenuLayout get_submenu_layout(MenuScreen screen, const MenuState *state,
+                                        const AppSettings *settings)
 {
     SubmenuLayout layout;
     if (screen == MENU_SIMULATION) {
         layout.footer = "[UP/DN] MOVE  [L/R] ADJUST  [1-4] PRESET  [ESC] BACK";
         layout.heading = "FLUID SIMULATION PARAMETERS";
-        layout.badge = "MAC-APIC";
+        layout.badge = (state && state->gpu_solver_available &&
+                        settings && settings->sim_solver == SIM_SOLVER_GPU)
+            ? "GPU FBO " : "CPU FLIP";
         layout.rows = k_sim_rows;
         layout.row_count = (int)(sizeof(k_sim_rows) / sizeof(k_sim_rows[0]));
         layout.actions = k_sim_actions;
@@ -168,13 +173,16 @@ static SubmenuLayout get_submenu_layout(MenuScreen screen)
     return layout;
 }
 
-static void format_marquee_text(MenuScreen screen, const AppSettings *s,
+static void format_marquee_text(MenuScreen screen, const MenuState *state, const AppSettings *s,
                                 const ThemePalette *palette, char *out, size_t cap)
 {
+    const char *eng = (state && state->gpu_solver_available && s->sim_solver == SIM_SOLVER_GPU)
+        ? "GPU-FBO" : "CPU-FLIP";
     if (screen == MENU_SIMULATION) {
         snprintf(out, cap,
-                 " [%s] | VIZ:%s | PAL:%s | GRID:%s | GRAV:%s (%s) | FLOW:%d%% | VISC:%d%% | %s |",
+                 " [%s] | ENG:%s | VIZ:%s | PAL:%s | GRID:%s | GRAV:%s (%s) | FLOW:%d%% | VISC:%d%% | %s |",
                  sim_preset_name(s->sim_preset),
+                 eng,
                  sim_viz_name(s->sim_viz),
                  sim_palette_name(s->sim_palette),
                  sim_quality_name(s->sim_quality),
@@ -195,8 +203,9 @@ static void format_marquee_text(MenuScreen screen, const AppSettings *s,
                  sim_preset_name(s->sim_preset));
     } else {
         snprintf(out, cap,
-                 " [%s] | GRID:%s | PAL:%s | VIZ:%s | GRAV:%s (%s) | FLOW:%d%% | %s |",
+                 " [%s] | ENG:%s | GRID:%s | PAL:%s | VIZ:%s | GRAV:%s (%s) | FLOW:%d%% | %s |",
                  sim_preset_name(s->sim_preset),
+                 eng,
                  sim_quality_name(s->sim_quality),
                  sim_palette_name(s->sim_palette),
                  sim_viz_name(s->sim_viz),
@@ -213,7 +222,7 @@ static CellRect compute_panel_rect(const AsciiGrid *grid, MenuScreen screen)
     int target_h = MAIN_PANEL_H;
 
     if (screen == MENU_SIMULATION || screen == MENU_SETTINGS) {
-        const SubmenuLayout layout = get_submenu_layout(screen);
+        const SubmenuLayout layout = get_submenu_layout(screen, NULL, NULL);
         const SubmenuRowSpec *vis[MAX_SUB_ROWS];
         const int vis_count = collect_visible_rows(layout.rows, layout.row_count, vis, MAX_SUB_ROWS);
         target_w = SUB_PANEL_W;
@@ -277,9 +286,13 @@ static int get_row_int_value(const AppSettings *s, RowId id)
     }
 }
 
-static const char *get_row_cycle_label(const AppSettings *s, const ThemePalette *palette, RowId id)
+static const char *get_row_cycle_label(const MenuState *state, const AppSettings *s,
+                                       const ThemePalette *palette, RowId id)
 {
     switch (id) {
+        case ID_SIM_SOLVER:
+            if (state && !state->gpu_solver_available) return "CPU (NO FBO)";
+            return sim_solver_name(s->sim_solver);
         case ID_SIM_PRESET:       return sim_preset_name(s->sim_preset);
         case ID_SIM_VIZ:          return sim_viz_name(s->sim_viz);
         case ID_SIM_PALETTE:      return sim_palette_name(s->sim_palette);
@@ -321,6 +334,12 @@ static void apply_row_delta(MenuState *state, AppSettings *s, const SubmenuRowSp
     }
 
     switch (row->id) {
+        case ID_SIM_SOLVER:
+            if (state->gpu_solver_available) {
+                s->sim_solver = (SimSolverMode)util_wrap_int((int)s->sim_solver, delta, SIM_SOLVER_COUNT);
+                state->settings_dirty = true;
+            }
+            break;
         case ID_SIM_PRESET:
             s->sim_preset = (SimPreset)util_wrap_int((int)s->sim_preset, delta, SIM_PRESET_COUNT);
             state->request_sim_preset_reload = true;
@@ -492,7 +511,7 @@ static void update_submenu_input(MenuState *state, AppSettings *settings,
                                  int *selected, bool mouse_on_grid, int mc, int mr,
                                  bool left_pressed, bool left_down)
 {
-    const SubmenuLayout layout = get_submenu_layout(state->screen);
+    const SubmenuLayout layout = get_submenu_layout(state->screen, state, settings);
     const SubmenuRowSpec *vis[MAX_SUB_ROWS];
     const int row_count = collect_visible_rows(layout.rows, layout.row_count, vis, MAX_SUB_ROWS);
     const int total_items = row_count + layout.action_count;
@@ -752,7 +771,7 @@ static void draw_main_view(AsciiGrid *grid, CellRect pr, const MenuState *state,
                            const GlyphSet *g, double time_sec, Color panel_bg)
 {
     char marquee[256];
-    format_marquee_text(MENU_MAIN, settings, palette, marquee, sizeof(marquee));
+    format_marquee_text(MENU_MAIN, state, settings, palette, marquee, sizeof(marquee));
     const char *footer = (settings->charset == CHARSET_UNICODE)
         ? "[TAB/ESC] CLOSE  ──►  [UP/DN] MOVE  ──►  [ENTER] OPEN"
         : "[TAB/ESC] CLOSE  -->  [UP/DN] MOVE  -->  [ENTER] OPEN";
@@ -836,12 +855,12 @@ static void draw_submenu_view(AsciiGrid *grid, CellRect pr, MenuScreen screen, i
                               const ThemePalette *palette, const GlyphSet *g,
                               double time_sec, Color panel_bg)
 {
-    const SubmenuLayout layout = get_submenu_layout(screen);
+    const SubmenuLayout layout = get_submenu_layout(screen, state, settings);
     const SubmenuRowSpec *vis[MAX_SUB_ROWS];
     const int row_count = collect_visible_rows(layout.rows, layout.row_count, vis, MAX_SUB_ROWS);
 
     char marquee[256];
-    format_marquee_text(screen, settings, palette, marquee, sizeof(marquee));
+    format_marquee_text(screen, state, settings, palette, marquee, sizeof(marquee));
     draw_panel_shell(grid, pr, marquee, layout.footer, settings, palette, g, time_sec, panel_bg);
 
     const unsigned int seed = (unsigned int)(time_sec * 24.0);
@@ -911,7 +930,7 @@ static void draw_submenu_view(AsciiGrid *grid, CellRect pr, MenuScreen screen, i
             ascii_grid_set(grid, left_btn.x + 1, ry, g->arrow_l, l_fg, l_bg, CELL_FLAG_NONE);
             ascii_grid_set(grid, left_btn.x + 2, ry, ']', hover_l ? l_fg : fg_dim, l_bg, CELL_FLAG_NONE);
 
-            const char *opt = get_row_cycle_label(settings, palette, row->id);
+            const char *opt = get_row_cycle_label(state, settings, palette, row->id);
             const int opt_len = GetCodepointCount(opt);
             const int pad = (opt_len < text_rect.w) ? (text_rect.w - opt_len) / 2 : 0;
             ascii_grid_put_str_clipped(grid, text_rect.x + pad, ry, text_rect.w - pad,

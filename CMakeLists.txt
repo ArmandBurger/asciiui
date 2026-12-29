@@ -61,48 +61,41 @@ endif()
 
 # Embed standalone GLSL shaders into generated C headers at build time
 set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
-set(ASCII_GRID_SHADER_SRC "${CMAKE_SOURCE_DIR}/shaders/ascii_grid.frag")
-set(ASCII_GRID_SHADER_HDR "${GENERATED_DIR}/ascii_grid_shader.h")
-set(FLUID_EMA_SHADER_SRC "${CMAKE_SOURCE_DIR}/shaders/fluid_ema.frag")
-set(FLUID_EMA_SHADER_HDR "${GENERATED_DIR}/fluid_ema_shader.h")
-set(FLUID_DRAW_SHADER_SRC "${CMAKE_SOURCE_DIR}/shaders/fluid_draw.frag")
-set(FLUID_DRAW_SHADER_HDR "${GENERATED_DIR}/fluid_draw_shader.h")
-
-add_custom_command(
-    OUTPUT "${ASCII_GRID_SHADER_HDR}"
-    COMMAND "${CMAKE_COMMAND}"
-        "-DINPUT_FILE=${ASCII_GRID_SHADER_SRC}"
-        "-DOUTPUT_FILE=${ASCII_GRID_SHADER_HDR}"
-        "-DSYMBOL_NAME=k_ascii_grid_frag_src"
-        -P "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
-    DEPENDS "${ASCII_GRID_SHADER_SRC}" "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
-    COMMENT "Embedding shader: shaders/ascii_grid.frag"
-    VERBATIM
+set(ASCIIUI_SHADERS
+    ascii_grid
+    fluid_ema
+    fluid_draw
+    gpu_fluid_inject
+    gpu_fluid_forces
+    gpu_fluid_extrap
+    gpu_fluid_advect_vel
+    gpu_fluid_advect_dens
+    gpu_fluid_sharpen
+    gpu_fluid_div
+    gpu_fluid_mg_smooth
+    gpu_fluid_mg_restrict
+    gpu_fluid_mg_prolong
+    gpu_fluid_project
+    gpu_fluid_pack
 )
 
-add_custom_command(
-    OUTPUT "${FLUID_EMA_SHADER_HDR}"
-    COMMAND "${CMAKE_COMMAND}"
-        "-DINPUT_FILE=${FLUID_EMA_SHADER_SRC}"
-        "-DOUTPUT_FILE=${FLUID_EMA_SHADER_HDR}"
-        "-DSYMBOL_NAME=k_fluid_ema_frag_src"
-        -P "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
-    DEPENDS "${FLUID_EMA_SHADER_SRC}" "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
-    COMMENT "Embedding shader: shaders/fluid_ema.frag"
-    VERBATIM
-)
-
-add_custom_command(
-    OUTPUT "${FLUID_DRAW_SHADER_HDR}"
-    COMMAND "${CMAKE_COMMAND}"
-        "-DINPUT_FILE=${FLUID_DRAW_SHADER_SRC}"
-        "-DOUTPUT_FILE=${FLUID_DRAW_SHADER_HDR}"
-        "-DSYMBOL_NAME=k_fluid_draw_frag_src"
-        -P "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
-    DEPENDS "${FLUID_DRAW_SHADER_SRC}" "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
-    COMMENT "Embedding shader: shaders/fluid_draw.frag"
-    VERBATIM
-)
+set(ASCIIUI_SHADER_HDRS "")
+foreach(sh_name IN LISTS ASCIIUI_SHADERS)
+    set(sh_src "${CMAKE_SOURCE_DIR}/shaders/${sh_name}.frag")
+    set(sh_hdr "${GENERATED_DIR}/${sh_name}_shader.h")
+    add_custom_command(
+        OUTPUT "${sh_hdr}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT_FILE=${sh_src}"
+            "-DOUTPUT_FILE=${sh_hdr}"
+            "-DSYMBOL_NAME=k_${sh_name}_frag_src"
+            -P "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
+        DEPENDS "${sh_src}" "${CMAKE_SOURCE_DIR}/cmake/embed_shader.cmake"
+        COMMENT "Embedding shader: shaders/${sh_name}.frag"
+        VERBATIM
+    )
+    list(APPEND ASCIIUI_SHADER_HDRS "${sh_hdr}")
+endforeach()
 
 if(EMSCRIPTEN)
     set(ASCIIUI_PLATFORM_SRC src/platform_web.c)
@@ -120,14 +113,13 @@ add_executable(asciiui
     src/ascii_art.c
     src/fluid_sim.c
     src/fluid_mgpcg.c
+    src/fluid_gpu.c
     src/rigid_letters.c
     src/fluid_render.c
     src/fluid_hud.c
     src/menu_ui.c
     ${ASCIIUI_PLATFORM_SRC}
-    "${ASCII_GRID_SHADER_HDR}"
-    "${FLUID_EMA_SHADER_HDR}"
-    "${FLUID_DRAW_SHADER_HDR}"
+    ${ASCIIUI_SHADER_HDRS}
 )
 
 target_include_directories(asciiui PRIVATE "${GENERATED_DIR}")

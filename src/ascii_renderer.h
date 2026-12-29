@@ -55,6 +55,7 @@ typedef struct {
     Shader fluid_ema_shader;
     Shader fluid_draw_shader;
     Texture2D tex_fluid_raw[ASCII_RENDERER_FLUID_SLOTS];
+    Texture2D active_fluid_raw_tex;
     int fluid_raw_w;
     int fluid_raw_h;
     int fluid_raw_slot;
@@ -126,10 +127,16 @@ bool ascii_renderer_init(AsciiRenderer *renderer);
 void ascii_renderer_free(AsciiRenderer *renderer);
 void ascii_renderer_reset_fluid_ema(AsciiRenderer *renderer);
 
-/* Upload raw sim field and update GPU 16-bit temporal EMA FBO (call BEFORE BeginDrawing) */
+/* Upload raw CPU sim field and update GPU 16-bit temporal EMA FBO (call BEFORE BeginDrawing) */
 void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidSim *sim,
                                   int grid_cols, int grid_rows,
                                   const AppSettings *settings, float dt);
+
+/* Feed a GPU-resident RGBA8 fluid texture directly into the 16-bit EMA FBO (zero CPU upload) */
+void ascii_renderer_prepare_fluid_tex(AsciiRenderer *renderer, Texture2D raw_tex,
+                                      int sim_nx, int sim_ny,
+                                      int grid_cols, int grid_rows,
+                                      const AppSettings *settings, float dt);
 
 /* Render GPU Fluid-to-ASCII pass + sparse overlay canvas grid (call INSIDE BeginDrawing) */
 void ascii_renderer_draw_fluid_canvas(AsciiRenderer *renderer, const AsciiGrid *overlay_grid,

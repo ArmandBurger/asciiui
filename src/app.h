@@ -4,6 +4,7 @@
 #include "ascii_grid.h"
 #include "ascii_renderer.h"
 #include "config.h"
+#include "fluid_gpu.h"
 #include "fluid_hud.h"
 #include "fluid_render.h"
 #include "fluid_sim.h"
@@ -17,6 +18,7 @@ typedef struct {
     AsciiGrid canvas_grid; /* Fluid simulation & backdrop (scaled by settings.cell_scale) */
     AsciiGrid ui_grid;     /* Static-size UI layer: hero wordmark, HUD toolbar, menu overlay */
     FluidSim sim;
+    FluidGpuSolver gpu_sim;
     FluidRenderState fluid_render;
     FluidHudState hud;
     MenuState menu;
@@ -38,6 +40,8 @@ typedef struct {
     double last_resize_time;
     bool pending_aspect_sync;
     ThemeId last_synced_theme;
+    SimSolverMode last_solver_mode;
+    SimVizMode last_viz_mode;
 
     bool render_error_retry_hovered;
     CellRect render_error_retry_rect;

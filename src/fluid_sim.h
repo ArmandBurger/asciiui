@@ -121,6 +121,17 @@ typedef struct {
     float emitter_accum;
     unsigned int rng_state;
 
+    /* Pending user brush impulses for GPU solver consumption */
+    bool gpu_stir_pending;
+    float gpu_stir_x, gpu_stir_y;
+    float gpu_stir_dvx, gpu_stir_dvy;
+    float gpu_stir_r;
+
+    bool gpu_pour_pending;
+    float gpu_pour_x, gpu_pour_y;
+    float gpu_pour_vx, gpu_pour_vy;
+    float gpu_pour_r;
+
     double last_step_ms;
     int last_pcg_iters;
 } FluidSim;
@@ -155,6 +166,12 @@ void fluid_sim_emit_blob(FluidSim *sim, float gx, float gy, float vx, float vy, 
 void fluid_sim_set_gravity_point(FluidSim *sim, float gx, float gy);
 void fluid_sim_set_gravity_letter(FluidSim *sim, int letter_idx);
 void fluid_sim_clear_gravity_letter(FluidSim *sim);
+
+/* Shared helpers for GPU Ping-Pong FBO solver */
+void fluid_sim_compute_gravity(FluidSim *sim, const AppSettings *settings,
+                               RigidGravityField *out_grav);
+bool fluid_sim_sync_solid_geometry(FluidSim *sim);
+void fluid_sim_rasterize_particles_to_grid(FluidSim *sim);
 
 void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt);
 
