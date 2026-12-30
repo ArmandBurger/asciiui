@@ -112,7 +112,7 @@ bool platform_init_window(const AppSettings *settings, const char *title)
         }
     });
 
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_VSYNC_HINT);
     InitWindow(init_w, init_h, title);
     if (!IsWindowReady()) {
         platform_notify_render_error();

@@ -348,7 +348,104 @@ void fluid_hud_init(FluidHudState *hud)
     hud->letter_mode = LETTER_BODY_FLOAT;
     hud->flow_kind = FLOW_NODE_SPIGOT;
     hud->dragging_pinned_letter = -1;
-    hud->frame_pace = FRAME_PACE_MATCH_HZ;
+    hud->frame_pace = platform_is_web() ? FRAME_PACE_VSYNC : FRAME_PACE_MATCH_HZ;
+}
+
+static void queue_pending_stir(FluidHudState *hud, int id,
+                               float sx0, float sy0, float gx, float gy,
+                               float dt, float radius, float gain,
+                               float strength, bool is_touch)
+{
+    if (!hud) return;
+    for (int i = 0; i < hud->pending_stir_count; i++) {
+        if (hud->pending_stirs[i].id == id) {
+            hud->pending_stirs[i].x1 = gx;
+            hud->pending_stirs[i].y1 = gy;
+            hud->pending_stirs[i].dt_accum += dt;
+            hud->pending_stirs[i].radius = radius;
+            hud->pending_stirs[i].gain = gain;
+            hud->pending_stirs[i].strength = strength;
+            hud->pending_stirs[i].is_touch = is_touch;
+            return;
+        }
+    }
+    if (hud->pending_stir_count < HUD_MAX_TOUCHES) {
+        HudPendingStir *s = &hud->pending_stirs[hud->pending_stir_count++];
+        s->id = id;
+        s->x0 = sx0;
+        s->y0 = sy0;
+        s->x1 = gx;
+        s->y1 = gy;
+        s->dt_accum = dt;
+        s->radius = radius;
+        s->gain = gain;
+        s->strength = strength;
+        s->is_touch = is_touch;
+    }
+}
+
+static void queue_pending_pour(FluidHudState *hud, float sx0, float sy0,
+                               float gx, float gy, float dt)
+{
+    if (!hud) return;
+    if (!hud->pending_pour_active) {
+        hud->pending_pour_x0 = sx0;
+        hud->pending_pour_y0 = sy0;
+        hud->pending_pour_x1 = gx;
+        hud->pending_pour_y1 = gy;
+        hud->pending_pour_dt = dt;
+        hud->pending_pour_active = true;
+    } else {
+        hud->pending_pour_x1 = gx;
+        hud->pending_pour_y1 = gy;
+        hud->pending_pour_dt += dt;
+    }
+}
+
+void fluid_hud_clear_pending_brushes(FluidHudState *hud)
+{
+    if (!hud) return;
+    hud->pending_stir_count = 0;
+    hud->pending_pour_active = false;
+    hud->pending_pour_dt = 0.0f;
+}
+
+void fluid_hud_apply_pending_brushes(FluidHudState *hud, FluidSim *sim)
+{
+    if (!hud || !sim) return;
+
+    const float min_dim = fminf((float)sim->nx, (float)sim->ny);
+    const float char_dim = fmaxf((float)sim->nx, (float)sim->ny);
+    const float max_imp = char_dim * 1.35f;
+
+    for (int i = 0; i < hud->pending_stir_count; i++) {
+        const HudPendingStir *s = &hud->pending_stirs[i];
+        const float eff_dt = fmaxf(s->dt_accum, 1.0f / 240.0f);
+        float tvx = ((s->x1 - s->x0) / eff_dt) * s->gain;
+        float tvy = ((s->y1 - s->y0) / eff_dt) * s->gain;
+        const float mag = hypotf(tvx, tvy);
+        if (mag > max_imp) {
+            tvx *= max_imp / mag;
+            tvy *= max_imp / mag;
+        } else if (mag < 6.0f) {
+            tvy = -char_dim * (s->is_touch ? 0.45f : 0.25f);
+        }
+        fluid_sim_apply_stir_segment(sim, s->x0, s->y0, s->x1, s->y1,
+                                     tvx, tvy, s->radius, s->strength);
+    }
+
+    if (hud->pending_pour_active) {
+        const float eff_dt = fmaxf(hud->pending_pour_dt, 1.0f / 240.0f);
+        const float vx = (hud->pending_pour_x1 - hud->pending_pour_x0) / eff_dt;
+        const float vy = (hud->pending_pour_y1 - hud->pending_pour_y0) / eff_dt;
+        const float res_scale = fmaxf(0.55f, min_dim / 96.0f);
+        const int count = (int)fmaxf(2.0f, 180.0f * res_scale * res_scale * eff_dt);
+        fluid_sim_emit_blob(sim, hud->pending_pour_x1, hud->pending_pour_y1,
+                            vx * 0.25f, vy * 0.25f + 16.0f * res_scale,
+                            2.4f * res_scale, count);
+    }
+
+    fluid_hud_clear_pending_brushes(hud);
 }
 
 static void execute_hud_button(FluidHudState *hud, FluidSim *sim,
@@ -716,6 +813,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
         memset(hud->touch_active, 0, sizeof(hud->touch_active));
         hud->dragging_grav_point = false;
         hud->dragging_pinned_letter = -1;
+        fluid_hud_clear_pending_brushes(hud);
         rigid_world_grab_end(&sim->letters);
         while (GetCharPressed() != 0) {}
         return;
@@ -740,9 +838,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
 
         const int cnt = (touch_cnt > HUD_MAX_TOUCHES) ? HUD_MAX_TOUCHES : touch_cnt;
         const float min_dim = fminf((float)sim->nx, (float)sim->ny);
-        const float char_dim = fmaxf((float)sim->nx, (float)sim->ny);
         const float stir_r = fmaxf(6.5f, min_dim * 0.145f);
-        const float max_imp = char_dim * 1.35f;
 
         for (int t = 0; t < cnt; t++) {
             const int tid = GetTouchPointId(t);
@@ -770,24 +866,14 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
             new_act[t] = true;
 
             float x0 = tgx, y0 = tgy;
-            float tvx = 0.0f, tvy = -char_dim * 0.45f;
             for (int prev = 0; prev < HUD_MAX_TOUCHES; prev++) {
-                if (hud->touch_active[prev] && hud->touch_ids[prev] == tid && dt > 1e-5f) {
+                if (hud->touch_active[prev] && hud->touch_ids[prev] == tid) {
                     x0 = hud->touch_prev_gx[prev];
                     y0 = hud->touch_prev_gy[prev];
-                    tvx = ((tgx - x0) / dt) * 1.40f;
-                    tvy = ((tgy - y0) / dt) * 1.40f;
-                    const float mag = hypotf(tvx, tvy);
-                    if (mag > max_imp) {
-                        tvx *= max_imp / mag;
-                        tvy *= max_imp / mag;
-                    } else if (mag < 6.0f) {
-                        tvy = -char_dim * 0.42f;
-                    }
                     break;
                 }
             }
-            fluid_sim_apply_stir_segment(sim, x0, y0, tgx, tgy, tvx, tvy, stir_r, 0.90f);
+            queue_pending_stir(hud, tid, x0, y0, tgx, tgy, dt, stir_r, 1.40f, 0.90f, true);
         }
 
         memcpy(hud->touch_ids, new_ids, sizeof(new_ids));
@@ -1041,12 +1127,6 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
         return;
     }
 
-    float vx = 0.0f, vy = 0.0f;
-    if (hud->prev_mouse_valid && dt > 1e-5f) {
-        vx = (gx - hud->prev_gx) / dt;
-        vy = (gy - hud->prev_gy) / dt;
-    }
-
     if (rdown && hud->active_tool != SIM_TOOL_LETTER &&
         hud->active_tool != SIM_TOOL_FLOW && hud->active_tool != SIM_TOOL_GRAV) {
         const bool erase = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
@@ -1066,7 +1146,6 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
         }
     } else if (ldown) {
         const float min_dim = fminf((float)sim->nx, (float)sim->ny);
-        const float char_dim = fmaxf((float)sim->nx, (float)sim->ny);
         const bool touch_active = (is_touch || touch_cnt > 0);
         if (hud->active_tool == SIM_TOOL_STIR) {
             const float r = touch_active
@@ -1074,21 +1153,9 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
                 : fmaxf(5.0f, min_dim * 0.105f);
             const float gain = touch_active ? 1.40f : 1.00f;
             const float strength = touch_active ? 0.90f : 0.78f;
-            const float max_imp = char_dim * 1.35f;
-
-            float tvx = vx * gain;
-            float tvy = vy * gain;
-            const float mag = hypotf(tvx, tvy);
-            if (mag > max_imp) {
-                tvx *= max_imp / mag;
-                tvy *= max_imp / mag;
-            } else if (mag < 6.0f) {
-                tvy = -char_dim * (touch_active ? 0.45f : 0.25f);
-            }
-
             const float sx0 = hud->prev_mouse_valid ? hud->prev_gx : gx;
             const float sy0 = hud->prev_mouse_valid ? hud->prev_gy : gy;
-            fluid_sim_apply_stir_segment(sim, sx0, sy0, gx, gy, tvx, tvy, r, strength);
+            queue_pending_stir(hud, -1, sx0, sy0, gx, gy, dt, r, gain, strength, touch_active);
         } else if (hud->active_tool == SIM_TOOL_WALL) {
             const float radius = fmaxf(1.8f, min_dim * 0.036f);
             if (hud->prev_mouse_valid) {
@@ -1132,10 +1199,9 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
                 fluid_sim_remove_flow_node_near(sim, gx, gy, flow_r);
             }
         } else if (hud->active_tool == SIM_TOOL_POUR) {
-            const float res_scale = fmaxf(0.55f, min_dim / 96.0f);
-            const int count = (int)fmaxf(2.0f, 180.0f * res_scale * res_scale * dt);
-            fluid_sim_emit_blob(sim, gx, gy, vx * 0.25f, vy * 0.25f + 16.0f * res_scale,
-                                2.4f * res_scale, count);
+            const float sx0 = hud->prev_mouse_valid ? hud->prev_gx : gx;
+            const float sy0 = hud->prev_mouse_valid ? hud->prev_gy : gy;
+            queue_pending_pour(hud, sx0, sy0, gx, gy, dt);
         }
     }
 

@@ -265,7 +265,7 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
             }
             const float a = (target_d > prev_d) ? alpha_rise : alpha_fall;
             float next_d = prev_d + (target_d - prev_d) * a;
-            if (next_d < 0.015f) next_d = 0.0f;
+            if (target_d < 0.015f && next_d < 0.015f) next_d = 0.0f;
             smooth_d[gidx] = next_d;
 
             const int i0 = lut_c->cell_i0;

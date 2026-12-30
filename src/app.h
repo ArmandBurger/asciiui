@@ -27,6 +27,10 @@ typedef struct {
 
     bool preset_loaded;
 
+    float sim_accum;
+    float ema_accum;
+    bool sim_stepped_frame;
+
     double last_rend_ms;
     float display_cell_scale;
     float ui_cell_scale;

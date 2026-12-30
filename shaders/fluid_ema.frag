@@ -75,7 +75,7 @@ void main()
 
     float a = (target_d > prev_d) ? u_alpha.x : u_alpha.y;
     float next_d = prev_d + (target_d - prev_d) * a;
-    if (next_d < (0.015 / 1.6)) next_d = 0.0;
+    if (target_d < (0.015 / 1.6) && next_d < (0.015 / 1.6)) next_d = 0.0;
 
     float target_spd = 0.0;
     if (u_viz_mode != 2) {

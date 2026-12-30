@@ -13,6 +13,17 @@
 #define HUD_MAX_TOUCHES 4
 
 typedef struct {
+    int id;
+    float x0, y0;
+    float x1, y1;
+    float dt_accum;
+    float radius;
+    float gain;
+    float strength;
+    bool is_touch;
+} HudPendingStir;
+
+typedef struct {
     SimTool active_tool;
     char letter_char;
     int letter_scale;
@@ -37,6 +48,14 @@ typedef struct {
 
     bool dragging_grav_point;
     int dragging_pinned_letter;
+
+    /* Framerate-independent stir/pour queue (accumulated across render frames until physics step) */
+    HudPendingStir pending_stirs[HUD_MAX_TOUCHES];
+    int pending_stir_count;
+    bool pending_pour_active;
+    float pending_pour_x0, pending_pour_y0;
+    float pending_pour_x1, pending_pour_y1;
+    float pending_pour_dt;
 
     float limit_flash_timer;
     float tilt_notice_timer;
@@ -63,6 +82,10 @@ void fluid_hud_init(FluidHudState *hud);
 void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *settings,
                             const AsciiGrid *canvas_grid, const AsciiGrid *ui_grid,
                             bool menu_is_open, bool hero_prompt_hovered, float dt);
+
+/* Flush queued stir/pour brush strokes into the fluid solver right before a fixed physics step */
+void fluid_hud_apply_pending_brushes(FluidHudState *hud, FluidSim *sim);
+void fluid_hud_clear_pending_brushes(FluidHudState *hud);
 
 /* Renders the slim Kernel Blueprint bottom toolbar + live 280Hz telemetry strip */
 void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,

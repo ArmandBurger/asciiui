@@ -86,6 +86,9 @@ static void reconfigure_sim(App *app)
     }
     fluid_render_reset_smoothing(&app->fluid_render);
     ascii_renderer_reset_fluid_ema(&app->renderer);
+    fluid_hud_clear_pending_brushes(&app->hud);
+    app->sim_accum = 0.0f;
+    app->ema_accum = 0.0f;
 }
 
 static void update_viewport_and_grid(App *app, float dt, double time_sec)
@@ -179,6 +182,9 @@ static void process_requests(App *app)
         }
         fluid_render_reset_smoothing(&app->fluid_render);
         ascii_renderer_reset_fluid_ema(&app->renderer);
+        fluid_hud_clear_pending_brushes(&app->hud);
+        app->sim_accum = 0.0f;
+        app->ema_accum = 0.0f;
         app->menu.request_sim_preset_reload = false;
         app->hud.request_preset_reload = false;
     }
@@ -207,6 +213,9 @@ static void process_requests(App *app)
             }
             fluid_render_reset_smoothing(&app->fluid_render);
             ascii_renderer_reset_fluid_ema(&app->renderer);
+            fluid_hud_clear_pending_brushes(&app->hud);
+            app->sim_accum = 0.0f;
+            app->ema_accum = 0.0f;
         } else if (solver_toggled) {
             app->last_solver_mode = app->settings.sim_solver;
             if (app_using_gpu_solver(app)) {
@@ -219,6 +228,9 @@ static void process_requests(App *app)
             }
             fluid_render_reset_smoothing(&app->fluid_render);
             ascii_renderer_reset_fluid_ema(&app->renderer);
+            fluid_hud_clear_pending_brushes(&app->hud);
+            app->sim_accum = 0.0f;
+            app->ema_accum = 0.0f;
         }
         save_settings(&app->settings);
         app->menu.settings_dirty = false;
@@ -252,21 +264,31 @@ static void compose_and_render(App *app, float dt, double time_sec)
     /* Pass 1: Scaled simulation & sparse canvas overlays */
     const bool using_gpu = app_using_gpu_solver(app);
     if (app->renderer.fluid_gpu_ready) {
-        if (using_gpu) {
-            if (app->settings.sim_viz != app->last_viz_mode) {
-                fluid_gpu_repack(&app->gpu_sim, app->settings.sim_viz);
-                app->last_viz_mode = app->settings.sim_viz;
-            }
-            ascii_renderer_prepare_fluid_tex(&app->renderer,
-                                             fluid_gpu_output_texture(&app->gpu_sim),
-                                             app->sim.nx, app->sim.ny,
+        app->ema_accum += dt;
+        const bool viz_changed = (using_gpu && app->settings.sim_viz != app->last_viz_mode);
+        if (viz_changed) {
+            fluid_gpu_repack(&app->gpu_sim, app->settings.sim_viz);
+            app->last_viz_mode = app->settings.sim_viz;
+        }
+        /* Bound EMA pass rate to <=280Hz (or whenever a physics step ran) so uncapped
+         * multi-thousand-FPS desktop rendering avoids redundant FBO passes & 16-bit stalls. */
+        const bool run_ema = !app->renderer.ema_valid || viz_changed ||
+                             app->sim_stepped_frame || app->ema_accum >= (1.0f / 280.0f);
+        if (run_ema) {
+            const float ema_dt = fminf(app->ema_accum, 0.1f);
+            app->ema_accum = 0.0f;
+            if (using_gpu) {
+                ascii_renderer_prepare_fluid_tex(&app->renderer,
+                                                 fluid_gpu_output_texture(&app->gpu_sim),
+                                                 app->sim.nx, app->sim.ny,
+                                                 app->canvas_grid.cols, app->canvas_grid.rows,
+                                                 &app->settings, ema_dt);
+            } else {
+                /* CPU solver + GPU renderer: pack raw field & update 16-bit EMA FBO */
+                ascii_renderer_prepare_fluid(&app->renderer, &app->sim,
                                              app->canvas_grid.cols, app->canvas_grid.rows,
-                                             &app->settings, dt);
-        } else {
-            /* CPU solver + GPU renderer: pack raw field & update 16-bit EMA FBO */
-            ascii_renderer_prepare_fluid(&app->renderer, &app->sim,
-                                         app->canvas_grid.cols, app->canvas_grid.rows,
-                                         &app->settings, dt);
+                                             &app->settings, ema_dt);
+            }
         }
         ascii_grid_clear(&app->canvas_grid, BLANK);
         fluid_render_overlays_to_grid(&app->canvas_grid, &app->sim,
@@ -496,38 +518,49 @@ void app_frame(void *ctx)
         }
     }
 
+    app->sim_stepped_frame = false;
     if (!app->settings.sim_paused) {
-        /* Bounded multi-substep accumulator: keeps water at real-time speed through brief
-         * OS/compositor swap hiccups while preventing 3x substep spiral-of-death on 60Hz web. */
-        const float sim_dt = fminf(dt, 1.0f / 30.0f);
-        const float max_sub_dt = 1.0f / 120.0f;
-        int n_sub = 1;
-        if (platform_is_web() || app->last_window_focused || app->hud.frame_pace == FRAME_PACE_UNCAP) {
-            n_sub = (int)ceilf(sim_dt / max_sub_dt);
-            if (n_sub < 1) n_sub = 1;
-            else if (n_sub > 2) n_sub = 2;
-        }
-        const float sub_dt = sim_dt / (float)n_sub;
-        const bool using_gpu = app_using_gpu_solver(app);
-        double total_step_ms = 0.0;
-        for (int s = 0; s < n_sub; s++) {
-            if (using_gpu) {
-                fluid_gpu_step(&app->gpu_sim, &app->sim, &app->settings, sub_dt);
-            } else {
-                fluid_sim_step(&app->sim, &app->settings, sub_dt);
+        /* Fixed 120Hz physics accumulator decoupled from render FPS:
+         * - 60Hz web/VSync runs exactly 2 steps/frame (no spiral-of-death)
+         * - 280Hz Match-Hz and 2000+ FPS Uncapped desktop step at exact 120Hz instead of
+         *   running 25x per-step numerical diffusion/sharpening or zero-velocity stir frames. */
+        const float k_fixed_dt = 1.0f / 120.0f;
+        const int max_steps = (platform_is_web() || app->last_window_focused ||
+                               app->hud.frame_pace == FRAME_PACE_UNCAP) ? 2 : 1;
+        app->sim_accum = fminf(app->sim_accum + dt, k_fixed_dt * (float)max_steps);
+
+        if (app->sim_accum >= k_fixed_dt) {
+            fluid_hud_apply_pending_brushes(&app->hud, &app->sim);
+            const bool using_gpu = app_using_gpu_solver(app);
+            double total_step_ms = 0.0;
+            int steps_run = 0;
+            while (app->sim_accum >= k_fixed_dt && steps_run < max_steps) {
+                if (using_gpu) {
+                    fluid_gpu_step(&app->gpu_sim, &app->sim, &app->settings, k_fixed_dt);
+                } else {
+                    fluid_sim_step(&app->sim, &app->settings, k_fixed_dt);
+                }
+                total_step_ms += app->sim.last_step_ms;
+                app->sim_accum -= k_fixed_dt;
+                steps_run++;
             }
-            total_step_ms += app->sim.last_step_ms;
+            if (using_gpu) {
+                const double before_finish = app->gpu_sim.last_step_ms;
+                fluid_gpu_finish_frame(&app->gpu_sim, &app->sim, &app->settings,
+                                       (float)steps_run * k_fixed_dt);
+                app->last_viz_mode = app->settings.sim_viz;
+                total_step_ms += (app->gpu_sim.last_step_ms - before_finish);
+            }
+            app->sim.last_step_ms = total_step_ms;
+            app->sim_stepped_frame = true;
+            fluid_sim_clear_gpu_brushes(&app->sim);
         }
-        if (using_gpu) {
-            const double before_finish = app->gpu_sim.last_step_ms;
-            fluid_gpu_finish_frame(&app->gpu_sim, &app->sim, &app->settings, dt);
-            app->last_viz_mode = app->settings.sim_viz;
-            total_step_ms += (app->gpu_sim.last_step_ms - before_finish);
-        }
-        app->sim.last_step_ms = total_step_ms;
+    } else {
+        /* Drain queued brushes while paused so they don't fire on resume */
+        app->sim_accum = 0.0f;
+        fluid_hud_clear_pending_brushes(&app->hud);
+        fluid_sim_clear_gpu_brushes(&app->sim);
     }
-    /* Always drain queued GPU brush inputs (even while paused) so they don't fire on resume */
-    fluid_sim_clear_gpu_brushes(&app->sim);
 
     compose_and_render(app, dt, time_sec);
 }
