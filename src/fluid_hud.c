@@ -425,12 +425,16 @@ static void execute_hud_button(FluidHudState *hud, FluidSim *sim,
 
 static bool hit_test_button_row(FluidHudState *hud, FluidSim *sim, AppSettings *settings,
                                 const HudButton *btns, int btn_count,
-                                int start_x, int gap, int mc)
+                                int start_x, int gap, int max_x, int mc)
 {
     int x = start_x;
     for (int i = 0; i < btn_count; i++) {
-        if (btns[i].sep_before) x += 2;
+        if (btns[i].sep_before) {
+            if (x + 2 >= max_x) break;
+            x += 2;
+        }
         const int w = GetCodepointCount(btns[i].label);
+        if (x + w > max_x) break;
         if (mc >= x && mc < x + w) {
             execute_hud_button(hud, sim, settings, &btns[i]);
             return true;
@@ -448,6 +452,9 @@ static bool handle_toolbar_click(FluidHudState *hud, FluidSim *sim, AppSettings 
     const int base_y = hud_base_row(grid);
     if (mr < top_y || mr > base_y) return false;
 
+    const int max_x = (hud->last_bar_max_x > 0 && hud->last_bar_max_x <= grid->cols)
+        ? hud->last_bar_max_x : grid->cols;
+
     HudButton btns[24];
     if (hud_is_compact(grid)) {
         const bool tiny = (grid->cols < 58);
@@ -455,16 +462,16 @@ static bool handle_toolbar_click(FluidHudState *hud, FluidSim *sim, AppSettings 
         const int gap = tiny ? 0 : 1;
         if (mr == top_y && top_y != base_y) {
             const int cnt = build_compact_row1(hud, settings, grid->cols, btns, 24);
-            hit_test_button_row(hud, sim, settings, btns, cnt, start_x, gap, mc);
+            hit_test_button_row(hud, sim, settings, btns, cnt, start_x, gap, grid->cols, mc);
         } else {
             const int cnt = build_compact_row2(hud, sim, settings, grid->cols, btns, 24);
-            hit_test_button_row(hud, sim, settings, btns, cnt, start_x, gap, mc);
+            hit_test_button_row(hud, sim, settings, btns, cnt, start_x, gap, max_x, mc);
         }
         return true;
     }
 
     const int btn_count = build_hud_buttons(hud, sim, settings, btns, 24);
-    hit_test_button_row(hud, sim, settings, btns, btn_count, 1, 1, mc);
+    hit_test_button_row(hud, sim, settings, btns, btn_count, 1, 1, max_x, mc);
     return true;
 }
 
@@ -501,7 +508,7 @@ static void handle_letter_typing(FluidHudState *hud, FluidSim *sim,
             hud->letter_char = norm;
 
             /* Spawn typed letter at cursor, auto-advancing horizontally for multi-letter words */
-            const float base_unit = (float)sim->ny / 68.0f;
+            const float base_unit = fmaxf(0.65f, fminf((float)sim->ny / 68.0f, (float)sim->nx / 54.0f));
             const float px = base_unit * (0.62f + 0.44f * (float)hud->letter_scale);
             const float pitch = 6.2f * px;
 
@@ -582,9 +589,14 @@ static void handle_keyboard_shortcuts(FluidHudState *hud, FluidSim *sim,
             if (hud->active_tool != SIM_TOOL_GRAV) {
                 hud->active_tool = SIM_TOOL_GRAV;
             } else {
-                settings->sim_gravity_dir = (SimGravityDir)(((int)settings->sim_gravity_dir + 1) % SIM_GRAV_DIR_COUNT);
+                const int dir_count = platform_is_web() ? SIM_GRAV_DIR_COUNT : (SIM_GRAV_DIR_COUNT - 1);
+                settings->sim_gravity_dir = (SimGravityDir)(((int)settings->sim_gravity_dir + 1) % dir_count);
                 if (settings->sim_gravity == SIM_GRAV_ZERO) {
                     settings->sim_gravity = SIM_GRAV_EARTH;
+                }
+                if (settings->sim_gravity_dir == SIM_GRAV_DIR_TILT) {
+                    platform_request_tilt_gravity();
+                    hud->tilt_notice_timer = 1.8f;
                 }
                 hud->settings_changed = true;
             }
@@ -895,7 +907,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
     /* Discrete press actions for grabbing, spawning letters, flow nodes & gravity point */
     const float touch_pad = (is_touch || hud->external_chrome) ? 2.4f : 0.0f;
     const float grab_rad = 1.2f + touch_pad;
-    if (lpressed) {
+    if (lpressed && mouse_on_canvas) {
         if (hud->active_tool == SIM_TOOL_STIR) {
             if (rigid_world_grab_begin_ex(&sim->letters, gx, gy, grab_rad)) {
                 hud->prev_gx = gx;
@@ -959,7 +971,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
         }
     }
 
-    if (rpressed) {
+    if (rpressed && mouse_on_canvas) {
         if (hud->active_tool == SIM_TOOL_LETTER) {
             const int hit = rigid_world_pick(&sim->letters, gx, gy, 1.4f);
             if (hit >= 0) {
@@ -1024,7 +1036,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
         return;
     }
 
-    if (!ldown && !rdown) {
+    if (!mouse_on_canvas || (!ldown && !rdown)) {
         hud->prev_mouse_valid = false;
         return;
     }
@@ -1078,15 +1090,47 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
             const float sy0 = hud->prev_mouse_valid ? hud->prev_gy : gy;
             fluid_sim_apply_stir_segment(sim, sx0, sy0, gx, gy, tvx, tvy, r, strength);
         } else if (hud->active_tool == SIM_TOOL_WALL) {
-            fluid_sim_paint_wall(sim, gx, gy, fmaxf(1.8f, min_dim * 0.036f), false);
-        } else if (hud->active_tool == SIM_TOOL_ERASE) {
-            fluid_sim_paint_wall(sim, gx, gy, fmaxf(2.2f, min_dim * 0.044f), true);
-            const int hit = rigid_world_pick(&sim->letters, gx, gy, 1.2f + touch_pad);
-            if (hit >= 0) {
-                rigid_world_remove(&sim->letters, hit);
-                sim->solid_dirty = true;
+            const float radius = fmaxf(1.8f, min_dim * 0.036f);
+            if (hud->prev_mouse_valid) {
+                const float dist = hypotf(gx - hud->prev_gx, gy - hud->prev_gy);
+                const int steps = util_clamp_int((int)ceilf(dist / fmaxf(radius * 0.4f, 0.5f)), 1, 24);
+                for (int s = 1; s <= steps; s++) {
+                    const float t = (float)s / (float)steps;
+                    fluid_sim_paint_wall(sim,
+                                         hud->prev_gx + (gx - hud->prev_gx) * t,
+                                         hud->prev_gy + (gy - hud->prev_gy) * t,
+                                         radius, false);
+                }
+            } else {
+                fluid_sim_paint_wall(sim, gx, gy, radius, false);
             }
-            fluid_sim_remove_flow_node_near(sim, gx, gy, fmaxf(4.0f, min_dim * 0.08f));
+        } else if (hud->active_tool == SIM_TOOL_ERASE) {
+            const float radius = fmaxf(2.2f, min_dim * 0.044f);
+            const float flow_r = fmaxf(4.0f, min_dim * 0.08f);
+            if (hud->prev_mouse_valid) {
+                const float dist = hypotf(gx - hud->prev_gx, gy - hud->prev_gy);
+                const int steps = util_clamp_int((int)ceilf(dist / fmaxf(radius * 0.4f, 0.5f)), 1, 24);
+                for (int s = 1; s <= steps; s++) {
+                    const float t = (float)s / (float)steps;
+                    const float sx = hud->prev_gx + (gx - hud->prev_gx) * t;
+                    const float sy = hud->prev_gy + (gy - hud->prev_gy) * t;
+                    fluid_sim_paint_wall(sim, sx, sy, radius, true);
+                    const int hit = rigid_world_pick(&sim->letters, sx, sy, 1.2f + touch_pad);
+                    if (hit >= 0) {
+                        rigid_world_remove(&sim->letters, hit);
+                        sim->solid_dirty = true;
+                    }
+                    fluid_sim_remove_flow_node_near(sim, sx, sy, flow_r);
+                }
+            } else {
+                fluid_sim_paint_wall(sim, gx, gy, radius, true);
+                const int hit = rigid_world_pick(&sim->letters, gx, gy, 1.2f + touch_pad);
+                if (hit >= 0) {
+                    rigid_world_remove(&sim->letters, hit);
+                    sim->solid_dirty = true;
+                }
+                fluid_sim_remove_flow_node_near(sim, gx, gy, flow_r);
+            }
         } else if (hud->active_tool == SIM_TOOL_POUR) {
             const float res_scale = fmaxf(0.55f, min_dim / 96.0f);
             const int count = (int)fmaxf(2.0f, 180.0f * res_scale * res_scale * dt);
@@ -1206,6 +1250,7 @@ void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
 
         const int sw = GetCodepointCount(stats);
         const int max_left_x = grid->cols - sw;
+        hud->last_bar_max_x = max_left_x;
         HudButton row2[24];
         const int r2_cnt = build_compact_row2(hud, sim, settings, grid->cols, row2, 24);
         const int end_x = draw_button_row(grid, base_y, start_x, gap, max_left_x, row2, r2_cnt,
@@ -1288,6 +1333,7 @@ void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
 
     const int sw = GetCodepointCount(stats);
     const int max_left_x = grid->cols - sw - 2;
+    hud->last_bar_max_x = max_left_x;
 
     HudButton btns[24];
     const int btn_count = build_hud_buttons(hud, sim, settings, btns, 24);

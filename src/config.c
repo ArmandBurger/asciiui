@@ -160,7 +160,8 @@ size_t settings_format_text(const AppSettings *settings, char *out, size_t out_c
                            settings->sim_viscosity,
                            settings->sim_logo_obstacle ? 1 : 0,
                            settings->sim_hud_toolbar ? 1 : 0);
-    return (n > 0) ? (size_t)n : 0;
+    if (n <= 0) return 0;
+    return ((size_t)n >= out_cap) ? (out_cap - 1) : (size_t)n;
 }
 
 const char *charset_mode_name(CharsetMode mode)

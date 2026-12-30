@@ -378,6 +378,10 @@ bool rigid_world_toggle_pin(RigidLetterWorld *world, int idx)
     b->mode = (b->mode == LETTER_BODY_PIN) ? LETTER_BODY_FLOAT : LETTER_BODY_PIN;
     b->float_tethered = false;
     configure_letter_mass(b);
+    if (b->mode == LETTER_BODY_PIN && world->grabbed_idx == idx) {
+        world->grab_active = false;
+        world->grabbed_idx = -1;
+    }
     world->geometry_dirty = true;
     return true;
 }
@@ -716,12 +720,19 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
         float sub_sum = 0.0f;
         float max_rel_spd = 0.0f;
 
-        /* 8-direction ring just outside the glyph stroke + downward hydrostatic check */
+        /* 8-direction ring just outside the glyph stroke + downward hydrostatic check.
+         * When sampling the coarse GPU probe, ensure the ring clears at least one full
+         * probe texel so the letter's own zero-density solid shadow doesn't dilute buoyancy. */
         const float pr = 0.72f * b->pixel_size + 0.90f;
-        const float prd = pr * 0.70710678f;
-        const float off_x[8] = {  pr, -pr, 0.0f, 0.0f,  prd, -prd,  prd, -prd };
-        const float off_y[8] = { 0.0f, 0.0f,  pr, -pr,  prd,  prd, -prd, -prd };
-        const float support_dist = b->pixel_size + 2.2f;
+        const float probe_cx = use_probe ? ((float)nx / (float)probe_w) : 0.0f;
+        const float probe_cy = use_probe ? ((float)ny / (float)probe_h) : 0.0f;
+        const float pr_x = fmaxf(pr, probe_cx * 1.10f);
+        const float pr_y = fmaxf(pr, probe_cy * 1.10f);
+        const float prd_x = pr_x * 0.70710678f;
+        const float prd_y = pr_y * 0.70710678f;
+        const float off_x[8] = {  pr_x, -pr_x,  0.0f,  0.0f,  prd_x, -prd_x,  prd_x, -prd_x };
+        const float off_y[8] = {  0.0f,  0.0f,  pr_y, -pr_y,  prd_y,  prd_y, -prd_y, -prd_y };
+        const float support_dist = fmaxf(b->pixel_size + 2.2f, fmaxf(probe_cx, probe_cy) * 1.25f);
 
         for (int k = 0; k < b->cell_count; k++) {
             const float rx = b->cell_lx[k] * ca - b->cell_ly[k] * sa;
@@ -849,7 +860,7 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
             if (rspd > max_rel_spd) max_rel_spd = rspd;
 
             /* Stable hydrodynamic drag force (active when immersed, even for zero-g/anchor bodies) */
-            const float drag_sub = is_grav_anchor ? sub : b_sub;
+            const float drag_sub = (is_grav_anchor || loc_g_mag <= 1e-4f) ? sub : b_sub;
             const float drag_k = fminf(3.0f * drag_sub * pix_area,
                                        (0.28f * b->density_ratio * pix_area) / fmaxf(dt, 1e-4f));
             const float dfx = drag_k * rvx;
@@ -907,7 +918,7 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
             const float kd = 24.0f;
             float sfx = b->mass * (err_x * kp - vpx * kd);
             float sfy = b->mass * (err_y * kp - vpy * kd);
-            const float max_f = b->mass * (float)nx * 24.0f;
+            const float max_f = b->mass * char_dim * 24.0f;
             const float smag2 = sfx * sfx + sfy * sfy;
             if (smag2 > max_f * max_f) {
                 const float inv_s = max_f / sqrtf(smag2);
@@ -1033,26 +1044,42 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
                         const float dx = bx - ax;
                         const float dy = by - ay;
                         const float d2 = dx * dx + dy * dy;
-                        if (d2 < rad2 && d2 > 1e-8f) {
-                            const float d = sqrtf(d2);
-                            const float pen = rad - d;
-                            if (pen > max_pen) max_pen = pen;
-                            const float inv_d = 1.0f / d;
-                            sum_nx += (dx * inv_d) * pen;
-                            sum_ny += (dy * inv_d) * pen;
-                            sum_cx += 0.5f * (ax + bx) * pen;
-                            sum_cy += 0.5f * (ay + by) * pen;
-                            sum_w += pen;
+                        if (d2 < rad2) {
+                            if (d2 > 1e-8f) {
+                                const float d = sqrtf(d2);
+                                const float pen = rad - d;
+                                if (pen > max_pen) max_pen = pen;
+                                const float inv_d = 1.0f / d;
+                                sum_nx += (dx * inv_d) * pen;
+                                sum_ny += (dy * inv_d) * pen;
+                                sum_cx += 0.5f * (ax + bx) * pen;
+                                sum_cy += 0.5f * (ay + by) * pen;
+                                sum_w += pen;
+                            } else {
+                                /* Exact pixel overlap (e.g. identical letters spawned at same spot) */
+                                const float pen = rad;
+                                if (pen > max_pen) max_pen = pen;
+                                sum_cx += ax * pen;
+                                sum_cy += ay * pen;
+                                sum_w += pen;
+                            }
                         }
                     }
                 }
 
                 if (max_pen <= 0.0f || sum_w <= 1e-6f) continue;
 
+                float best_nx, best_ny;
                 const float nlen = fast_hypot_r(sum_nx, sum_ny);
-                if (nlen <= 1e-5f) continue;
-                const float best_nx = sum_nx / nlen;
-                const float best_ny = sum_ny / nlen;
+                if (nlen > 1e-5f) {
+                    best_nx = sum_nx / nlen;
+                    best_ny = sum_ny / nlen;
+                } else {
+                    /* Deterministic tie-break normal so coincident symmetric letters separate cleanly */
+                    const float tie_ang = (float)((i * 7 + j * 13) & 15) * (6.2831853f / 16.0f);
+                    best_nx = cosf(tie_ang);
+                    best_ny = sinf(tie_ang);
+                }
                 const float best_cx = sum_cx / sum_w;
                 const float best_cy = sum_cy / sum_w;
 

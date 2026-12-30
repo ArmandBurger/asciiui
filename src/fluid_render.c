@@ -173,7 +173,8 @@ static inline bool cell_is_crest(const float *smooth_dens, int cols, int bottom_
             return (c + 1 < cols) ? (smooth_dens[grow + c + 1] < thresh) : true;
         case SIM_GRAV_DIR_RIGHT:
             return (c > 0) ? (smooth_dens[grow + c - 1] < thresh) : true;
-        case SIM_GRAV_DIR_POINT: {
+        case SIM_GRAV_DIR_POINT:
+        case SIM_GRAV_DIR_TILT: {
             const float du = (r > 0) ? smooth_dens[grow_up + c] : 0.0f;
             const float dd = (r + 1 < bottom_limit) ? smooth_dens[grow_dn + c] : 0.0f;
             const float dl = (c > 0) ? smooth_dens[grow + c - 1] : 0.0f;
@@ -182,7 +183,7 @@ static inline bool cell_is_crest(const float *smooth_dens, int cols, int bottom_
         }
         case SIM_GRAV_DIR_BOTTOM:
         default:
-            return (smooth_dens[grow_up + c] < thresh);
+            return (r > 0) ? (smooth_dens[grow_up + c] < thresh) : true;
     }
 }
 
@@ -200,14 +201,14 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
     const int sny = sim->ny;
     const int snxp = snx + 1;
     const float inv_rows = 1.0f / (float)rows;
-    const float speed_scale = 1.0f / fmaxf(14.0f, (float)snx * 0.26f);
+    const float speed_scale = 1.0f / fmaxf(14.0f, fmaxf((float)snx, (float)sny) * 0.26f);
 
     if (!ensure_smooth_buffers(state, cols, rows)) return;
     if (!ensure_col_lut(state, cols, snx)) return;
     const FluidColLut *restrict col_lut = state->col_lut;
 
     /* Frame-rate-independent temporal EMA (silky at 280Hz, identical feel at 60Hz) */
-    const float safe_dt = (dt > 0.0f && dt < 0.1f) ? dt : (1.0f / 280.0f);
+    const float safe_dt = (dt <= 0.0f) ? (1.0f / 60.0f) : fminf(dt, 0.1f);
     const float alpha_rise = settings->sim_paused ? 0.0f : (1.0f - expf(-safe_dt * 20.0f));
     const float alpha_fall = settings->sim_paused ? 0.0f : (1.0f - expf(-safe_dt * 11.0f));
 
@@ -502,7 +503,7 @@ void fluid_render_pack_gpu_field(const FluidSim *sim, const AppSettings *setting
     if (settings->sim_viz != SIM_VIZ_VORTICITY_PRESS) {
         const float *restrict s_u = sim->u;
         const float *restrict s_v = sim->v;
-        const float speed_scale = 1.0f / fmaxf(14.0f, (float)snx * 0.26f);
+        const float speed_scale = 1.0f / fmaxf(14.0f, fmaxf((float)snx, (float)sny) * 0.26f);
         const float vel_to_u8 = 0.5f * 127.0f * speed_scale; /* includes 0.5f MAC face average */
 
 #if defined(__wasm_simd128__)
@@ -813,9 +814,14 @@ void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
     }
 
     /* 4b. Render active simple gravity point well (when POINT mode & not bound to a letter) */
-    if (settings->sim_gravity_dir == SIM_GRAV_DIR_POINT && sim->grav_letter_idx < 0) {
-        const int gc = util_clamp_int((int)roundf(sim->grav_point_x * cols_per_sim), 1, cols - 2);
-        const int gr = util_clamp_int((int)roundf(sim->grav_point_y * rows_per_sim), 1, rows - 2);
+    if (settings->sim_gravity_dir == SIM_GRAV_DIR_POINT && sim->grav_letter_idx < 0 &&
+        cols > 0 && rows > 0) {
+        const int gc = (cols >= 3)
+            ? util_clamp_int((int)roundf(sim->grav_point_x * cols_per_sim), 1, cols - 2)
+            : util_clamp_int((int)roundf(sim->grav_point_x * cols_per_sim), 0, cols - 1);
+        const int gr = (rows >= 3)
+            ? util_clamp_int((int)roundf(sim->grav_point_y * rows_per_sim), 1, rows - 2)
+            : util_clamp_int((int)roundf(sim->grav_point_y * rows_per_sim), 0, rows - 1);
         const bool is_zero = (settings->sim_gravity == SIM_GRAV_ZERO);
         const Color core_bg = is_zero ? palette->panel_bg : palette->accent;
         const Color core_fg = is_zero ? palette->text_muted : palette->accent_text;
@@ -842,8 +848,24 @@ void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
             const float px = base_unit * (0.62f + 0.44f * (float)preview->letter_scale);
             const float half_px = fmaxf(0.54f * px, 0.46f * step_x);
             const float half_py = fmaxf(0.54f * px, 0.27f * step_y);
-            const float half_w = 3.0f * px;
-            const float half_h = 4.0f * px;
+
+            /* Match build_letter_geometry() Center-of-Mass centering so asymmetric glyphs don't shift on spawn */
+            float sum_cx = 0.0f, sum_cy = 0.0f;
+            int cnt = 0;
+            for (int gr = 0; gr < 7; gr++) {
+                const uint8_t bits = lrows[gr];
+                for (int gc = 0; gc < 5; gc++) {
+                    if ((bits & (1u << (4 - gc))) == 0) continue;
+                    sum_cx += ((float)gc - 2.0f) * px;
+                    sum_cy += ((float)gr - 3.0f) * px;
+                    cnt++;
+                }
+            }
+            const float com_x = (cnt > 0) ? (sum_cx / (float)cnt) : 0.0f;
+            const float com_y = (cnt > 0) ? (sum_cy / (float)cnt) : 0.0f;
+
+            const float half_w = 3.5f * px;
+            const float half_h = 4.5f * px;
 
             const int c0 = util_clamp_int((int)floorf((preview->gx - half_w) * cols_per_sim), 0, cols - 1);
             const int c1 = util_clamp_int((int)ceilf((preview->gx + half_w) * cols_per_sim), 0, cols - 1);
@@ -862,14 +884,14 @@ void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
                     const float lx = ((float)c + 0.5f) * step_x - preview->gx;
                     bool hit_top = false, hit_bot = false;
                     for (int gr = 0; gr < 7 && !(hit_top && hit_bot); gr++) {
-                        const float cy = ((float)gr - 3.0f) * px;
+                        const float cy = ((float)gr - 3.0f) * px - com_y;
                         const bool y_t = (fabsf(ly_top - cy) <= half_py);
                         const bool y_b = (fabsf(ly_bot - cy) <= half_py);
                         if (!y_t && !y_b) continue;
                         const uint8_t bits = lrows[gr];
                         for (int gc = 0; gc < 5; gc++) {
                             if ((bits & (1u << (4 - gc))) == 0) continue;
-                            const float cx = ((float)gc - 2.0f) * px;
+                            const float cx = ((float)gc - 2.0f) * px - com_x;
                             if (fabsf(lx - cx) <= half_px) {
                                 if (y_t) hit_top = true;
                                 if (y_b) hit_bot = true;

@@ -79,7 +79,8 @@ static void reconfigure_sim(App *app)
     fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
     fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
     if (app_using_gpu_solver(app)) {
-        fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim);
+        fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+        app->last_viz_mode = app->settings.sim_viz;
     } else {
         app->gpu_sim.synced = false;
     }
@@ -105,7 +106,13 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
 
     float canvas_x = 0.0f, canvas_y = 0.0f;
     float canvas_w = (float)win_w, canvas_h = (float)win_h;
-    if (mobile_ui_is_active(win_w, &app->ui_grid)) {
+    const bool use_mobile_ui = mobile_ui_is_active(win_w, &app->ui_grid);
+    if (use_mobile_ui != app->last_mobile_ui_active) {
+        app->last_mobile_ui_active = use_mobile_ui;
+        app->last_resize_time = time_sec;
+        app->pending_aspect_sync = true;
+    }
+    if (use_mobile_ui) {
         mobile_ui_get_canvas_rect(&app->ui_grid, &app->settings, win_w, win_h,
                                   &canvas_x, &canvas_y, &canvas_w, &canvas_h);
     }
@@ -142,7 +149,8 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
     if (!app->preset_loaded) {
         fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
         if (app_using_gpu_solver(app)) {
-            fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim);
+            fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+            app->last_viz_mode = app->settings.sim_viz;
         }
         app->preset_loaded = true;
     }
@@ -164,7 +172,8 @@ static void process_requests(App *app)
         fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
         fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
         if (app_using_gpu_solver(app)) {
-            fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim);
+            fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+            app->last_viz_mode = app->settings.sim_viz;
         } else {
             app->gpu_sim.synced = false;
         }
@@ -191,7 +200,8 @@ static void process_requests(App *app)
         if (logo_toggled) {
             fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
             if (app_using_gpu_solver(app)) {
-                fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim);
+                fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+                app->last_viz_mode = app->settings.sim_viz;
             } else {
                 app->gpu_sim.synced = false;
             }
@@ -200,7 +210,8 @@ static void process_requests(App *app)
         } else if (solver_toggled) {
             app->last_solver_mode = app->settings.sim_solver;
             if (app_using_gpu_solver(app)) {
-                fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim);
+                fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+                app->last_viz_mode = app->settings.sim_viz;
             } else {
                 /* Reload clean particle distribution when switching back to CPU FLIP/PIC */
                 fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
@@ -349,21 +360,20 @@ bool app_init(App *app)
     app->last_solver_mode = app->settings.sim_solver;
     app->last_viz_mode = app->settings.sim_viz;
 
-    app->last_logo_cols = -1;
-    app->last_logo_rows = -1;
-    app->last_logo_charset = app->settings.charset;
-    app->last_sim_nx = -1;
-    app->last_sim_ny = -1;
-    app->last_logo_sdf_time = -10.0;
-    app->last_win_w = GetScreenWidth();
-    app->last_win_h = GetScreenHeight();
+    app->last_mobile_ui_active = mobile_ui_is_active(app->last_win_w, &app->ui_grid);
     app->last_window_focused = IsWindowFocused();
     app->last_monitor_hz = platform_get_monitor_hz();
     platform_set_frame_pace(app->hud.frame_pace, app->last_window_focused);
-    app->display_cell_scale = compute_effective_canvas_scale(
-        app->last_win_w, app->last_win_h, app->renderer.glyph_aspect, app->settings.cell_scale);
-    app->ui_cell_scale = compute_ui_cell_scale(app->last_win_w, app->last_win_h,
-                                               app->renderer.glyph_aspect);
+    {
+        float init_cw = (float)app->last_win_w, init_ch = (float)app->last_win_h;
+        if (app->last_mobile_ui_active) {
+            mobile_ui_get_canvas_rect(&app->ui_grid, &app->settings,
+                                      app->last_win_w, app->last_win_h,
+                                      NULL, NULL, &init_cw, &init_ch);
+        }
+        app->display_cell_scale = compute_effective_canvas_scale(
+            (int)init_cw, (int)init_ch, app->renderer.glyph_aspect, app->settings.cell_scale);
+    }
     app->last_synced_theme = app->settings.theme;
 
     platform_sync_page_bg(theme_get_palette(app->settings.theme)->scrim_bg);
@@ -389,9 +399,18 @@ static void render_gpu_error_frame(App *app)
     }
     if (IsKeyPressed(KEY_R) ||
         (app->render_error_retry_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) {
+        fluid_gpu_free(&app->gpu_sim);
         ascii_renderer_free(&app->renderer);
         ascii_renderer_init(&app->renderer);
         if (app->renderer.gpu_ready) {
+            if (app->renderer.fluid_gpu_ready) {
+                fluid_gpu_init(&app->gpu_sim);
+            }
+            app->menu.gpu_solver_available = (app->gpu_sim.ready && app->renderer.fluid_gpu_ready);
+            if (app_using_gpu_solver(app)) {
+                fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+                app->last_viz_mode = app->settings.sim_viz;
+            }
             platform_notify_ready();
             return;
         }
@@ -426,7 +445,7 @@ void app_frame(void *ctx)
     }
 
     const float raw_dt = GetFrameTime();
-    const float dt = (raw_dt > 0.0f && raw_dt < 0.05f) ? raw_dt : (1.0f / 280.0f);
+    const float dt = (raw_dt <= 0.0f) ? (1.0f / 60.0f) : fminf(raw_dt, 0.05f);
     const double time_sec = GetTime();
 
     update_viewport_and_grid(app, dt, time_sec);
@@ -500,9 +519,10 @@ void app_frame(void *ctx)
             }
             total_step_ms += app->sim.last_step_ms;
         }
-        fluid_sim_clear_gpu_brushes(&app->sim);
         app->sim.last_step_ms = total_step_ms;
     }
+    /* Always drain queued GPU brush inputs (even while paused) so they don't fire on resume */
+    fluid_sim_clear_gpu_brushes(&app->sim);
 
     compose_and_render(app, dt, time_sec);
 }

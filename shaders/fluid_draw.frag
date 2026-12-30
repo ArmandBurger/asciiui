@@ -60,7 +60,7 @@ bool cell_is_crest(ivec2 ic, ivec2 max_cell, float thresh)
         float dr = (ic.x < max_cell.x) ? fetch_smooth_dens(ic + ivec2(1, 0), max_cell) : 0.0;
         return (du < thresh || dd < thresh || dl < thresh || dr < thresh);
     }
-    return fetch_smooth_dens(ic - ivec2(0, 1), max_cell) < thresh;
+    return (ic.y > 0) ? (fetch_smooth_dens(ic - ivec2(0, 1), max_cell) < thresh) : true;
 }
 
 vec4 water_gradient_color(float dens_n, float spd_n, bool is_crest)

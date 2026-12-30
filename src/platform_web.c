@@ -24,6 +24,11 @@ EMSCRIPTEN_KEEPALIVE void asciiui_on_web_resize(int w, int h)
     g_web_resize_pending = 1;
 }
 
+EMSCRIPTEN_KEEPALIVE void asciiui_on_touch_detected(void)
+{
+    g_web_is_touch = 1;
+}
+
 EMSCRIPTEN_KEEPALIVE void asciiui_on_safe_insets(int top, int bottom, int left, int right)
 {
     g_safe_top = (top > 0 && top < 120) ? top : 0;
@@ -64,6 +69,7 @@ bool platform_init_window(const AppSettings *settings, const char *title)
 
     g_web_is_touch = EM_ASM_INT({
         try {
+            if (window['__asciiuiTouchSeen']) return 1;
             var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
             var tp = (navigator.maxTouchPoints && navigator.maxTouchPoints > 0);
             return (coarse || tp || ('ontouchstart' in window)) ? 1 : 0;
@@ -254,9 +260,6 @@ bool platform_is_web(void)
 
 bool platform_is_touch(void)
 {
-    if (!g_web_is_touch) {
-        g_web_is_touch = EM_ASM_INT({ return window['__asciiuiTouchSeen'] ? 1 : 0; });
-    }
     return g_web_is_touch != 0;
 }
 
@@ -277,14 +280,16 @@ void platform_request_tilt_gravity(void)
         }
         function attachOrientation() {
             if (window['__asciiuiTiltHooked']) {
-                if (Module['_asciiui_on_tilt_update']) Module['_asciiui_on_tilt_update'](0, 1, 1);
+                if (Module['_asciiui_on_tilt_update']) {
+                    Module['_asciiui_on_tilt_update'](0, 1, window['__asciiuiTiltGotEvent'] ? 1 : 2);
+                }
                 return;
             }
             window['__asciiuiTiltHooked'] = true;
-            var gotEvent = false;
+            window['__asciiuiTiltGotEvent'] = false;
             window.addEventListener('deviceorientation', function(e) {
                 if (e.beta === null || e.gamma === null) return;
-                gotEvent = true;
+                window['__asciiuiTiltGotEvent'] = true;
                 var rad = Math.PI / 180.0;
                 var sx = Math.sin((e.gamma || 0) * rad);
                 var sy = Math.sin((e.beta || 0) * rad);
@@ -300,7 +305,7 @@ void platform_request_tilt_gravity(void)
             }, { passive: true });
             /* If desktop browser fires no orientation event within 1.5s, mark unavailable */
             setTimeout(function() {
-                if (!gotEvent && Module['_asciiui_on_tilt_update']) {
+                if (!window['__asciiuiTiltGotEvent'] && Module['_asciiui_on_tilt_update']) {
                     Module['_asciiui_on_tilt_update'](0, 1, 2);
                 }
             }, 1500);

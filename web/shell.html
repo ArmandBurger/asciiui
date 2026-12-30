@@ -202,6 +202,9 @@
 
   canvas.addEventListener('touchstart', function () {
     window.__asciiuiTouchSeen = true;
+    if (window.Module && window.Module['_asciiui_on_touch_detected']) {
+      window.Module['_asciiui_on_touch_detected']();
+    }
   }, { passive: true });
 
   var webgl2Ok = hasWebGL2();

@@ -345,6 +345,15 @@ static void mg_restrict_residual(const MgLevel *fine,
             const int f01 = frow1 + i0;
             const int f11 = f01 + 1;
 
+            if (!(fact[f00] & fact[f10] & fact[f01] & fact[f11])) {
+                cb[cidx] = 0.25f * (
+                    fine_cell_residual_guarded(i0,     j0,     fnx, fny, fd, fpx, fpy, fx, fb, fact) +
+                    fine_cell_residual_guarded(i0 + 1, j0,     fnx, fny, fd, fpx, fpy, fx, fb, fact) +
+                    fine_cell_residual_guarded(i0,     j0 + 1, fnx, fny, fd, fpx, fpy, fx, fb, fact) +
+                    fine_cell_residual_guarded(i0 + 1, j0 + 1, fnx, fny, fd, fpx, fpy, fx, fb, fact));
+                continue;
+            }
+
             const float x00 = fx[f00];
             const float x10 = fx[f10];
             const float x01 = fx[f01];
@@ -730,6 +739,8 @@ void fluid_mg_solve_pressure(FluidSim *sim, float dt)
                 lvl0->active[idx] = 1;
                 fluid_count++;
             } else {
+                lvl0->a_px[idx] = 0.0f;
+                lvl0->a_py[idx] = 0.0f;
                 b0[idx] = 0.0f;
                 sim->pressure[idx] = 0.0f;
             }

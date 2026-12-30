@@ -25,20 +25,15 @@ typedef struct {
     MenuState menu;
     MobileUiState mobile_ui;
 
-    int last_logo_cols;
-    int last_logo_rows;
-    CharsetMode last_logo_charset;
-    int last_sim_nx;
-    int last_sim_ny;
     bool preset_loaded;
 
     double last_rend_ms;
-    double last_logo_sdf_time;
     float display_cell_scale;
     float ui_cell_scale;
 
     int last_win_w;
     int last_win_h;
+    bool last_mobile_ui_active;
     bool last_window_focused;
     int last_monitor_hz;
     double last_resize_time;

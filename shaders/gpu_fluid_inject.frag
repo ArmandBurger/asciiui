@@ -7,6 +7,7 @@ uniform sampler2D u_tex_solid; /* solid_tex (RGBA8: .r=sdf, .gb=vel, .a=solid_fl
 
 uniform vec2 u_sim_size;
 uniform float u_dt;
+uniform int u_grav_dir;
 uniform int u_num_emitters;
 uniform vec4 u_emitters[6];    /* (gx, gy, radius, rate) */
 uniform int u_num_drains;
@@ -64,12 +65,28 @@ void main()
     }
 
     /* Automatic overflow weir for continuous spigot presets when no manual drain is placed:
-     * keeps steady pool depth below ~55% height even after hours of continuous pouring. */
-    if (u_num_emitters > 0 && u_num_drains == 0 && p.y >= lim.y - 2) {
-        int cap_y = int(u_sim_size.y * 0.46);
-        float high_water = texelFetch(texture0, ivec2(p.x, cap_y), 0).r;
-        if (high_water > 0.35) {
-            phi *= exp(-10.0 * u_dt);
+     * keeps steady pool depth below ~55% along whichever wall gravity pulls toward. */
+    if (u_num_emitters > 0 && u_num_drains == 0) {
+        if (u_grav_dir == 1 && p.y <= 2) {
+            int cap_y = int(u_sim_size.y * 0.54);
+            if (texelFetch(texture0, ivec2(p.x, cap_y), 0).r > 0.35) {
+                phi *= exp(-10.0 * u_dt);
+            }
+        } else if (u_grav_dir == 2 && p.x <= 2) {
+            int cap_x = int(u_sim_size.x * 0.54);
+            if (texelFetch(texture0, ivec2(cap_x, p.y), 0).r > 0.35) {
+                phi *= exp(-10.0 * u_dt);
+            }
+        } else if (u_grav_dir == 3 && p.x >= lim.x - 2) {
+            int cap_x = int(u_sim_size.x * 0.46);
+            if (texelFetch(texture0, ivec2(cap_x, p.y), 0).r > 0.35) {
+                phi *= exp(-10.0 * u_dt);
+            }
+        } else if ((u_grav_dir == 0 || u_grav_dir >= 4) && p.y >= lim.y - 2) {
+            int cap_y = int(u_sim_size.y * 0.46);
+            if (texelFetch(texture0, ivec2(p.x, cap_y), 0).r > 0.35) {
+                phi *= exp(-10.0 * u_dt);
+            }
         }
     }
 

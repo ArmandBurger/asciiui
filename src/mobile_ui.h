@@ -76,6 +76,7 @@ typedef struct {
     /* Pointer / touch interaction state */
     int hover_id;
     int pressed_id;
+    int press_origin_id;
     int active_slider_card;
     bool drag_active;
     int drag_mode;             /* 0=none, 1=slider, 2=scroll */

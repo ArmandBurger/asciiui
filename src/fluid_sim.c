@@ -278,7 +278,6 @@ bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
     sim->v_valid = (uint8_t *)calloc(n_v + 4, sizeof(uint8_t));
 
     sim->user_wall_sdf = (float *)malloc(n_cells * sizeof(float));
-    sim->logo_sdf = (float *)malloc(n_cells * sizeof(float));
     sim->rigid_sdf = (float *)malloc(n_cells * sizeof(float));
     sim->rigid_vx = (float *)calloc(n_cells, sizeof(float));
     sim->rigid_vy = (float *)calloc(n_cells, sizeof(float));
@@ -308,7 +307,7 @@ bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
         !sim->strip_indices ||
         !sim->u || !sim->u_prev || !sim->u_w || !sim->u_theta || !sim->u_valid ||
         !sim->v || !sim->v_prev || !sim->v_w || !sim->v_theta || !sim->v_valid ||
-        !sim->user_wall_sdf || !sim->logo_sdf ||
+        !sim->user_wall_sdf ||
         !sim->rigid_sdf || !sim->rigid_vx || !sim->rigid_vy ||
         !sim->solid_sdf || !sim->node_sdf ||
         !sim->liquid_phi || !sim->density || !sim->pressure || !sim->vorticity ||
@@ -321,7 +320,6 @@ bool fluid_sim_init_aspect(FluidSim *sim, SimQuality quality, float aspect)
 
     for (size_t i = 0; i < n_cells; i++) {
         sim->user_wall_sdf[i] = 1000.0f;
-        sim->logo_sdf[i] = 1000.0f;
         sim->rigid_sdf[i] = 1000.0f;
     }
 
@@ -373,7 +371,6 @@ void fluid_sim_free(FluidSim *sim)
     free(sim->v_valid);
 
     free(sim->user_wall_sdf);
-    free(sim->logo_sdf);
     free(sim->rigid_sdf);
     free(sim->rigid_vx);
     free(sim->rigid_vy);
@@ -555,95 +552,6 @@ void fluid_sim_set_logo_enabled(FluidSim *sim, bool enabled)
         sim->logo_obstacle_enabled = enabled;
         sim->solid_dirty = true;
     }
-}
-
-void fluid_sim_set_logo_mask(FluidSim *sim, const uint8_t *solid_mask, int mask_w, int mask_h)
-{
-    if (!sim || !solid_mask || mask_w <= 0 || mask_h <= 0) return;
-
-    const int nx = sim->nx;
-    const int ny = sim->ny;
-    const int n = nx * ny;
-
-    /* Compute approximate Euclidean SDF using two-pass Chamfer 3-4 distance transform */
-    float *dist_out = (float *)malloc((size_t)n * sizeof(float));
-    float *dist_in = (float *)malloc((size_t)n * sizeof(float));
-    if (!dist_out || !dist_in) {
-        free(dist_out);
-        free(dist_in);
-        return;
-    }
-
-    const float big = 1000.0f;
-    for (int j = 0; j < ny; j++) {
-        const int my = clampi_val((j * mask_h) / ny, 0, mask_h - 1);
-        for (int i = 0; i < nx; i++) {
-            const int mx = clampi_val((i * mask_w) / nx, 0, mask_w - 1);
-            const int idx = j * nx + i;
-            const bool solid = (solid_mask[my * mask_w + mx] != 0);
-            dist_out[idx] = solid ? 0.0f : big;
-            dist_in[idx] = solid ? big : 0.0f;
-        }
-    }
-
-    /* Forward Chamfer pass */
-    for (int j = 0; j < ny; j++) {
-        for (int i = 0; i < nx; i++) {
-            const int idx = j * nx + i;
-            float do_v = dist_out[idx];
-            float di_v = dist_in[idx];
-            if (i > 0) {
-                do_v = fminf(do_v, dist_out[idx - 1] + 1.0f);
-                di_v = fminf(di_v, dist_in[idx - 1] + 1.0f);
-            }
-            if (j > 0) {
-                do_v = fminf(do_v, dist_out[idx - nx] + 1.0f);
-                di_v = fminf(di_v, dist_in[idx - nx] + 1.0f);
-                if (i > 0) {
-                    do_v = fminf(do_v, dist_out[idx - nx - 1] + 1.414f);
-                    di_v = fminf(di_v, dist_in[idx - nx - 1] + 1.414f);
-                }
-                if (i + 1 < nx) {
-                    do_v = fminf(do_v, dist_out[idx - nx + 1] + 1.414f);
-                    di_v = fminf(di_v, dist_in[idx - nx + 1] + 1.414f);
-                }
-            }
-            dist_out[idx] = do_v;
-            dist_in[idx] = di_v;
-        }
-    }
-
-    /* Backward Chamfer pass */
-    for (int j = ny - 1; j >= 0; j--) {
-        for (int i = nx - 1; i >= 0; i--) {
-            const int idx = j * nx + i;
-            float do_v = dist_out[idx];
-            float di_v = dist_in[idx];
-            if (i + 1 < nx) {
-                do_v = fminf(do_v, dist_out[idx + 1] + 1.0f);
-                di_v = fminf(di_v, dist_in[idx + 1] + 1.0f);
-            }
-            if (j + 1 < ny) {
-                do_v = fminf(do_v, dist_out[idx + nx] + 1.0f);
-                di_v = fminf(di_v, dist_in[idx + nx] + 1.0f);
-                if (i + 1 < nx) {
-                    do_v = fminf(do_v, dist_out[idx + nx + 1] + 1.414f);
-                    di_v = fminf(di_v, dist_in[idx + nx + 1] + 1.414f);
-                }
-                if (i > 0) {
-                    do_v = fminf(do_v, dist_out[idx + nx - 1] + 1.414f);
-                    di_v = fminf(di_v, dist_in[idx + nx - 1] + 1.414f);
-                }
-            }
-            dist_out[idx] = do_v;
-            dist_in[idx] = di_v;
-            sim->logo_sdf[idx] = (do_v > 0.0f) ? (do_v - 0.35f) : -(di_v - 0.35f);
-        }
-    }
-
-    free(dist_out);
-    free(dist_in);
-    sim->solid_dirty = true;
 }
 
 static void fill_fluid_box(FluidSim *sim, float x0, float y0, float x1, float y1,
@@ -828,8 +736,9 @@ void fluid_sim_load_preset(FluidSim *sim, SimPreset preset)
             fill_fluid_box(sim, nx * 0.84f, ny * 0.34f, nx - 4.0f, ny * 0.44f, -44.0f, -6.0f, 2);
             break;
 
-        case SIM_PRESET_SLOSHING_TANK:
-            for (int j = (int)(ny * 0.52f); j < sim->ny - 2; j++) {
+        case SIM_PRESET_SLOSHING_TANK: {
+            const int j_start = clampi_val((int)(ny * 0.38f), 2, sim->ny - 2);
+            for (int j = j_start; j < sim->ny - 2; j++) {
                 for (int i = 2; i < sim->nx - 2; i++) {
                     const float t = (float)i / nx;
                     const float surface = ny * (0.56f + 0.16f * cosf(t * 3.14159265f));
@@ -840,6 +749,7 @@ void fluid_sim_load_preset(FluidSim *sim, SimPreset preset)
                 }
             }
             break;
+        }
 
         default:
             break;
@@ -1516,7 +1426,7 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     }
 
     /* 1. Continuous preset emitters + user-placed mini-spigots (capped, scaled for 2 PPC) */
-    const float res_scale = (float)nx / 192.0f;
+    const float res_scale = fmaxf(0.55f, fmaxf((float)nx, (float)ny) / 192.0f);
     if (settings->sim_spigot_flow > 0) {
         const float flow = (float)settings->sim_spigot_flow / 100.0f;
         const float rate = 134.0f * res_scale * res_scale * flow;

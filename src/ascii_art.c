@@ -4,24 +4,6 @@
 #include <math.h>
 #include <stddef.h>
 
-static const char *const k_wordmark_ascii[6] = {
-    "  ___    _____   _____  _____  _____  _   _  _____ ",
-    " / _ \\  /  ___| /  __ \\|_   _||_   _|| | | ||_   _|",
-    "/ /_\\ \\ \\ `--.  | /  \\/  | |    | |  | | | |  | |  ",
-    "|  _  |  `--. \\ | |      | |    | |  | | | |  | |  ",
-    "| | | | /\\__/ / | \\__/\\ _| |_  _| |_ | |_| | _| |_ ",
-    "\\_| |_/ \\____/   \\____/ \\___/  \\___/  \\___/  \\___/ "
-};
-
-static const char *const k_wordmark_unicode[6] = {
-    " █████╗ ███████╗ ██████╗██╗██╗██╗   ██╗██╗",
-    "██╔══██╗██╔════╝██╔════╝██║██║██║   ██║██║",
-    "███████║███████╗██║     ██║██║██║   ██║██║",
-    "██╔══██║╚════██║██║     ██║██║██║   ██║██║",
-    "██║  ██║███████║╚██████╗██║██║╚██████╔╝██║",
-    "╚═╝  ╚═╝╚══════╝ ╚═════╝╚═╝╚═╝ ╚═════╝ ╚═╝"
-};
-
 void ascii_art_draw_backdrop_dots(AsciiGrid *grid, const AppSettings *settings,
                                   const ThemePalette *palette, float opacity_factor)
 {
@@ -89,42 +71,6 @@ CellRect ascii_art_draw_hero(AsciiGrid *grid, const AppSettings *settings,
     prompt_rect.w = prompt_w;
     prompt_rect.h = 1;
     return prompt_rect;
-}
-
-void ascii_art_fill_logo_mask(uint8_t *mask, int cols, int rows, CharsetMode charset)
-{
-    if (!mask || cols <= 0 || rows <= 0) return;
-    for (int i = 0; i < cols * rows; i++) mask[i] = 0;
-
-    const bool use_unicode = (charset == CHARSET_UNICODE);
-    const char *const *wordmark = use_unicode ? k_wordmark_unicode : k_wordmark_ascii;
-    const int logo_rows = 6;
-    const int logo_cols = GetCodepointCount(wordmark[0]);
-
-    const int total_h = 13;
-    const int start_y = (rows - total_h) / 2;
-    const int logo_x = (cols - logo_cols) / 2;
-    const int logo_y = start_y + 4;
-
-    for (int r = 0; r < logo_rows; r++) {
-        const int gr = logo_y + r;
-        if (gr < 0 || gr >= rows) continue;
-        const char *ptr = wordmark[r];
-        int c = 0;
-        while (*ptr != '\0') {
-            int cp_size = 0;
-            const int cp = GetCodepointNext(ptr, &cp_size);
-            if (cp_size <= 0) break;
-            if (cp != ' ') {
-                const int gc = logo_x + c;
-                if (gc >= 0 && gc < cols) {
-                    mask[gr * cols + gc] = 1;
-                }
-            }
-            c++;
-            ptr += cp_size;
-        }
-    }
 }
 
 CellRect ascii_art_draw_render_error(AsciiGrid *grid, const AppSettings *settings,

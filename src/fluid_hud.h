@@ -54,6 +54,7 @@ typedef struct {
     bool external_chrome;
     CellRect external_top_bar;
     CellRect external_bot_bar;
+    int last_bar_max_x;
 } FluidHudState;
 
 void fluid_hud_init(FluidHudState *hud);

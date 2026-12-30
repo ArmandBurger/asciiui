@@ -493,6 +493,7 @@ bool fluid_gpu_init(FluidGpuSolver *gpu)
     gpu->loc_inject.tex_solid    = GetShaderLocation(gpu->sh_inject, "u_tex_solid");
     gpu->loc_inject.sim_size     = GetShaderLocation(gpu->sh_inject, "u_sim_size");
     gpu->loc_inject.dt           = GetShaderLocation(gpu->sh_inject, "u_dt");
+    gpu->loc_inject.grav_dir     = GetShaderLocation(gpu->sh_inject, "u_grav_dir");
     gpu->loc_inject.num_emitters = GetShaderLocation(gpu->sh_inject, "u_num_emitters");
     gpu->loc_inject.emitters     = get_array_loc(gpu->sh_inject, "u_emitters", "u_emitters[0]");
     gpu->loc_inject.num_drains   = GetShaderLocation(gpu->sh_inject, "u_num_drains");
@@ -632,7 +633,7 @@ static void pack_output_field(FluidGpuSolver *gpu, int viz_mode)
                   -1, (Texture2D){ 0 });
 }
 
-bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim)
+bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim, SimVizMode viz_mode)
 {
     if (!gpu || !gpu->ready || !sim || sim->nx < 16 || sim->ny < 8) return false;
 
@@ -699,9 +700,14 @@ bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim)
     gpu->probe_valid = false;
     gpu->probe_countdown = 0;
 
+    /* Always probe velocity/density (mode 0) first so dynamic rigid letters get true
+     * hydrodynamic drag even when the display visualizer is VORTICITY / PRESS (mode 2). */
     pack_output_field(gpu, 0);
     if (rigid_world_has_dynamic(&sim->letters)) {
         refresh_buoyancy_probe(gpu, true);
+    }
+    if (viz_mode != SIM_VIZ_SURFACE_FOAM) {
+        pack_output_field(gpu, (int)viz_mode);
     }
     return true;
 }
@@ -785,7 +791,7 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
     const double t0 = GetTime();
 
     if (!gpu->synced || gpu->nx != sim->nx || gpu->ny != sim->ny) {
-        if (!fluid_gpu_sync_from_sim(gpu, sim)) return;
+        if (!fluid_gpu_sync_from_sim(gpu, sim, settings->sim_viz)) return;
     }
 
     const int nx = gpu->nx;
@@ -814,7 +820,13 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
     bool solid_changed = false;
     if (sim->letters.count > 0 && rigid_world_has_dynamic(&sim->letters)) {
         if (!gpu->probe_valid) {
-            refresh_buoyancy_probe(gpu, true);
+            if (settings->sim_viz == SIM_VIZ_VORTICITY_PRESS) {
+                pack_output_field(gpu, 0);
+                refresh_buoyancy_probe(gpu, true);
+                pack_output_field(gpu, (int)settings->sim_viz);
+            } else {
+                refresh_buoyancy_probe(gpu, true);
+            }
         }
         const bool moved = rigid_world_step_probe(&sim->letters, nx, ny,
                                                   gpu->probe_rgba,
@@ -935,8 +947,10 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
 
     /* 1. Inject emitters, pour brush, drains, and solid exclusion into dens_rt */
     {
+        const int gdir = (int)settings->sim_gravity_dir;
         SetShaderValue(gpu->sh_inject, gpu->loc_inject.sim_size, sim_v, SHADER_UNIFORM_VEC2);
         SetShaderValue(gpu->sh_inject, gpu->loc_inject.dt, &dt, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(gpu->sh_inject, gpu->loc_inject.grav_dir, &gdir, SHADER_UNIFORM_INT);
         SetShaderValue(gpu->sh_inject, gpu->loc_inject.num_emitters, &num_emitters, SHADER_UNIFORM_INT);
         SetShaderValueV(gpu->sh_inject, gpu->loc_inject.emitters, emit_pos_rate, SHADER_UNIFORM_VEC4, 6);
         SetShaderValue(gpu->sh_inject, gpu->loc_inject.num_drains, &num_drains, SHADER_UNIFORM_INT);
@@ -1113,16 +1127,25 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
         gpu->vel_slot = dst;
     }
 
-    /* 10. Pack GPU output RGBA8 texture directly for fluid_ema.frag & fluid_draw.frag */
-    pack_output_field(gpu, (int)settings->sim_viz);
-
-    /* Throttled tiny 48x24 buoyancy probe ONLY when dynamic rigid letters exist */
-    if (sim->letters.count > 0 && rigid_world_has_dynamic(&sim->letters)) {
-        if (gpu->probe_countdown <= 0) {
-            refresh_buoyancy_probe(gpu, false);
-            gpu->probe_countdown = 3; /* Every 4th frame (~60Hz at 240fps), async PBO on WebGL2 */
-        } else {
-            gpu->probe_countdown--;
+    /* 10. Pack GPU output RGBA8 texture directly for fluid_ema.frag & fluid_draw.frag.
+     * Throttled tiny 48x24 buoyancy probe ONLY when dynamic rigid letters exist; when in
+     * VORTICITY / PRESS mode, pack mode 0 briefly for the probe so letters read true velocity. */
+    const bool has_dyn = (sim->letters.count > 0 && rigid_world_has_dynamic(&sim->letters));
+    const bool do_probe = has_dyn && (gpu->probe_countdown <= 0);
+    if (do_probe && settings->sim_viz == SIM_VIZ_VORTICITY_PRESS) {
+        pack_output_field(gpu, 0);
+        refresh_buoyancy_probe(gpu, false);
+        gpu->probe_countdown = 3;
+        pack_output_field(gpu, (int)settings->sim_viz);
+    } else {
+        pack_output_field(gpu, (int)settings->sim_viz);
+        if (has_dyn) {
+            if (do_probe) {
+                refresh_buoyancy_probe(gpu, false);
+                gpu->probe_countdown = 3; /* Every 4th frame (~60Hz at 240fps), async PBO on WebGL2 */
+            } else {
+                gpu->probe_countdown--;
+            }
         }
     }
 

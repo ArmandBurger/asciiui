@@ -670,7 +670,7 @@ static void update_fluid_ema_pass(AsciiRenderer *renderer, Texture2D raw_tex,
 
     renderer->active_fluid_raw_tex = raw_tex;
 
-    const float safe_dt = (dt > 0.0f && dt < 0.1f) ? dt : (1.0f / 280.0f);
+    const float safe_dt = (dt <= 0.0f) ? (1.0f / 60.0f) : fminf(dt, 0.1f);
     const float alpha_rise = !renderer->ema_valid ? 1.0f
         : (settings->sim_paused ? 0.0f : (1.0f - expf(-safe_dt * 20.0f)));
     const float alpha_fall = !renderer->ema_valid ? 1.0f

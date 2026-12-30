@@ -118,11 +118,11 @@ package-bundles version="v2.0.0":
 
 	Controls:
 	  Tab / Esc       Open or close command overlay menu
-	  Left-drag       Stir water / paint solid walls (switch tools on bottom HUD)
-	  Right-drag      Erase painted walls
+	  Left-drag       Stir water / interact with active tool (switch tools on bottom HUD)
+	  Right-drag      Paint solid walls (Shift + Right-drag erases)
 	  Space           Pause / resume simulation
 	  R               Reset current fluid scene
-	  1-5             Switch fluid presets
+	  1-7             Switch fluid presets
 
 	Requirements:
 	  OpenGL 3.3 capable GPU + X11 (or XWayland) + libgomp1.
@@ -143,11 +143,11 @@ package-bundles version="v2.0.0":
 
 	Controls:
 	  Tab / Esc       Open or close command overlay menu
-	  Left-drag       Stir water / paint solid walls (switch tools on bottom HUD)
-	  Right-drag      Erase painted walls
+	  Left-drag       Stir water / interact with active tool (switch tools on bottom HUD)
+	  Right-drag      Paint solid walls (Shift + Right-drag erases)
 	  Space           Pause / resume simulation
 	  R               Reset current fluid scene
-	  1-5             Switch fluid presets
+	  1-7             Switch fluid presets
 
 	Requirements:
 	  64-bit Windows with OpenGL 3.3 capable GPU drivers.

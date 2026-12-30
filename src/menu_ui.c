@@ -150,7 +150,7 @@ static SubmenuLayout get_submenu_layout(MenuScreen screen, const MenuState *stat
 {
     SubmenuLayout layout;
     if (screen == MENU_SIMULATION) {
-        layout.footer = "[UP/DN] MOVE  [L/R] ADJUST  [1-4] PRESET  [ESC] BACK";
+        layout.footer = "[UP/DN] MOVE  [L/R] ADJUST  [ESC] BACK  [TAB] CLOSE";
         layout.heading = "FLUID SIMULATION PARAMETERS";
         layout.badge = (state && state->gpu_solver_available &&
                         settings && settings->sim_solver == SIM_SOLVER_GPU)
@@ -516,6 +516,7 @@ static void execute_action(MenuState *state, AppSettings *settings, ActionId act
         case ACT_SET_RESET: {
             const SimQuality prev_q = settings->sim_quality;
             settings_set_defaults(settings);
+            settings->sim_quality = platform_recommended_quality();
             state->settings_dirty = true;
             if (settings->sim_quality != prev_q) {
                 state->request_sim_reconfigure = true;

@@ -74,7 +74,6 @@ typedef struct {
 
     /* Cell-centered fields (nx * ny) */
     float *user_wall_sdf;
-    float *logo_sdf;
     float *rigid_sdf;
     float *rigid_vx;
     float *rigid_vy;
@@ -146,7 +145,6 @@ bool fluid_sim_reconfigure_aspect(FluidSim *sim, SimQuality quality, SimPreset p
 void fluid_sim_load_preset(FluidSim *sim, SimPreset preset);
 void fluid_sim_clear_user_walls(FluidSim *sim);
 void fluid_sim_clear_all_objects(FluidSim *sim);
-void fluid_sim_set_logo_mask(FluidSim *sim, const uint8_t *solid_mask, int mask_w, int mask_h);
 void fluid_sim_set_logo_enabled(FluidSim *sim, bool enabled);
 
 /* Placeable spigots & drains (capped at FLUID_MAX_FLOW_EMITTERS / FLUID_MAX_FLOW_DRAINS) */

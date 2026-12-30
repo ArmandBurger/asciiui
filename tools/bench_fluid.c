@@ -2,8 +2,18 @@
 #include "fluid_sim.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+/* Bitwise IEEE-754 finiteness check immune to -ffast-math / -ffinite-math-only */
+static bool f32_is_finite_bits(float v)
+{
+    uint32_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return (bits & 0x7F800000u) != 0x7F800000u;
+}
 
 static void bench_quality(SimQuality q)
 {
@@ -37,8 +47,8 @@ static void bench_quality(SimQuality q)
 
     int bad = 0;
     for (int p = 0; p < sim.num_particles; p++) {
-        if (!isfinite(sim.px[p]) || !isfinite(sim.py[p]) ||
-            !isfinite(sim.vx[p]) || !isfinite(sim.vy[p])) {
+        if (!f32_is_finite_bits(sim.px[p]) || !f32_is_finite_bits(sim.py[p]) ||
+            !f32_is_finite_bits(sim.vx[p]) || !f32_is_finite_bits(sim.vy[p])) {
             bad++;
         }
     }

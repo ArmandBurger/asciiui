@@ -9,8 +9,8 @@
 #include <stdint.h>
 
 #define FLUID_GPU_MAX_MG    4
-#define FLUID_GPU_PROBE_W  48
-#define FLUID_GPU_PROBE_H  24
+#define FLUID_GPU_PROBE_W  64
+#define FLUID_GPU_PROBE_H  32
 
 typedef struct {
     bool ready;
@@ -70,7 +70,7 @@ typedef struct {
 
     /* Cached uniform locations */
     struct {
-        int tex_solid, sim_size, dt, num_emitters, emitters, num_drains, drains, pour;
+        int tex_solid, sim_size, dt, grav_dir, num_emitters, emitters, num_drains, drains, pour;
     } loc_inject;
 
     struct {
@@ -126,7 +126,7 @@ bool fluid_gpu_init(FluidGpuSolver *gpu);
 void fluid_gpu_free(FluidGpuSolver *gpu);
 
 /* Allocates/resizes GPU FBOs to match sim->nx x sim->ny and uploads current fluid + solid state */
-bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim);
+bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim, SimVizMode viz_mode);
 
 /* Advances the GPU Ping-Pong FBO fluid solver (plus CPU rigid letters & solid upload when active) */
 void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *settings, float dt);

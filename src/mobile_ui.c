@@ -517,6 +517,7 @@ static void apply_card_delta(MobileUiState *ui, MenuState *menu, AppSettings *s,
         case MCID_STY_RESET_DEF: {
             const SimQuality prev_q = s->sim_quality;
             settings_set_defaults(s);
+            s->sim_quality = platform_recommended_quality();
             menu->settings_dirty = true;
             if (s->sim_quality != prev_q) menu->request_sim_reconfigure = true;
             else menu->request_sim_preset_reload = true;
@@ -544,11 +545,13 @@ static void rebuild_hit_zones(MobileUiState *ui, const AsciiGrid *grid,
     add_hit(ui, MHIT_TOP_PAUSE, L->bar_x + L->bar_w - 6,  L->top_y, 5, 3, 0, 0, false);
 
     ui->top_bar_rect = (CellRect){ L->bar_x, L->top_y, L->bar_w, 3 };
-    ui->bot_bar_rect = (CellRect){ L->bar_x, L->bot_y, L->bar_w, 3 };
+    ui->bot_bar_rect = settings->sim_hud_toolbar
+        ? (CellRect){ L->bar_x, L->bot_y, L->bar_w, 3 }
+        : (CellRect){ 0, 0, 0, 0 };
     ui->sheet_top_row = L->sheet_y;
 
-    /* Bottom Floating Pill Bar hits (when visible and not obscured by open sheet) */
-    if (L->bot_y < rows && ui->sheet_progress < 0.35f) {
+    /* Bottom Floating Pill Bar hits (when enabled, visible, and not obscured by open sheet) */
+    if (settings->sim_hud_toolbar && L->bot_y < rows && ui->sheet_progress < 0.35f) {
         const int tool_w = (L->bar_w >= 40) ? 12 : 10;
         const int rx = L->bar_x + 1 + tool_w + 1;
         const int rw = (L->bar_x + L->bar_w - 1) - rx;
@@ -809,6 +812,7 @@ static void execute_hit(MobileUiState *ui, MenuState *menu, FluidHudState *hud,
     if (h->id >= MHIT_TAB_BASE && h->id < MHIT_TAB_BASE + MOBILE_TAB_COUNT) {
         const MobileSheetTab next = (MobileSheetTab)(h->id - MHIT_TAB_BASE);
         trigger_pulse(ui, settings, h->id);
+        ui->pending_close_timer = 0.0f;
         if (ui->active_tab != next) {
             ui->active_tab = next;
             ui->tab_open_time = 0.0f;
@@ -1143,6 +1147,7 @@ void mobile_ui_update(MobileUiState *ui, MenuState *menu, FluidHudState *hud,
             ui->drag_last_y = mpos.y;
             ui->drag_start_cr = mr;
             ui->pressed_id = hit ? hit->id : MHIT_NONE;
+            ui->press_origin_id = ui->pressed_id;
             ui->active_slider_card = -1;
             ui->drag_slider_card = -1;
 
@@ -1165,14 +1170,20 @@ void mobile_ui_update(MobileUiState *ui, MenuState *menu, FluidHudState *hud,
         const bool is_scroll_tab = (ui->sheet_open &&
             (ui->active_tab == MOBILE_TAB_SIM || ui->active_tab == MOBILE_TAB_STYLE));
 
-        if (ui->drag_mode == 0 && (fabsf(dx) > 6.0f || fabsf(dy) > 6.0f)) {
-            if (ui->drag_slider_card >= 0 && fabsf(dx) >= fabsf(dy)) {
-                ui->drag_mode = 1; /* Axis-locked horizontal slider drag */
-                ui->pressed_id = MHIT_NONE;
-            } else if (is_scroll_tab && ui->drag_start_cr >= L.content_y) {
-                ui->drag_mode = 2; /* Vertical inertia scroll */
-                ui->pressed_id = MHIT_NONE;
-                ui->active_slider_card = -1;
+        if (ui->drag_mode == 0) {
+            if (fabsf(dx) > 6.0f || fabsf(dy) > 6.0f) {
+                if (ui->drag_slider_card >= 0 && fabsf(dx) >= fabsf(dy)) {
+                    ui->drag_mode = 1; /* Axis-locked horizontal slider drag */
+                    ui->pressed_id = MHIT_NONE;
+                } else if (is_scroll_tab && ui->drag_start_cr >= L.content_y) {
+                    ui->drag_mode = 2; /* Vertical inertia scroll */
+                    ui->pressed_id = MHIT_NONE;
+                    ui->active_slider_card = -1;
+                }
+            }
+            if (ui->drag_mode == 0) {
+                /* Visual un-press if finger slides off the originally pressed control */
+                ui->pressed_id = (hit && hit->id == ui->press_origin_id) ? ui->press_origin_id : MHIT_NONE;
             }
         }
 
@@ -1222,16 +1233,19 @@ void mobile_ui_update(MobileUiState *ui, MenuState *menu, FluidHudState *hud,
     if (lreleased || !ldown) {
         if (ui->drag_active) {
             const bool was_moved = ui->drag_moved;
+            const int origin_id = ui->press_origin_id;
             ui->drag_active = false;
             ui->drag_mode = 0;
             ui->pressed_id = MHIT_NONE;
+            ui->press_origin_id = MHIT_NONE;
             ui->active_slider_card = -1;
             ui->drag_slider_card = -1;
-            if (!was_moved && hit) {
+            if (!was_moved && hit && hit->id == origin_id) {
                 execute_hit(ui, menu, hud, settings, hit, mc);
             }
         } else {
             ui->pressed_id = MHIT_NONE;
+            ui->press_origin_id = MHIT_NONE;
             ui->active_slider_card = -1;
         }
     }
