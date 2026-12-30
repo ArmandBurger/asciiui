@@ -1,5 +1,6 @@
 #include "ascii_renderer.h"
 #include "ascii_grid_shader.h"
+#include "fluid_cell_shader.h"
 #include "fluid_draw_shader.h"
 #include "fluid_ema_shader.h"
 #include "fluid_render.h"
@@ -128,6 +129,52 @@ static Shader load_frag_shader(const char *body_src, size_t body_len)
     return shader;
 }
 
+static Shader load_fs_frag_shader(const char *body_src, size_t body_len)
+{
+#ifdef PLATFORM_WEB
+    static const char k_vs[] =
+        "#version 300 es\n"
+        "layout(location = 0) in vec2 vertexPosition;\n"
+        "out vec2 fragTexCoord;\n"
+        "out vec4 fragColor;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(vertexPosition, 0.0, 1.0);\n"
+        "    fragTexCoord = vertexPosition * 0.5 + vec2(0.5);\n"
+        "    fragColor = vec4(1.0);\n"
+        "}\n";
+    static const char k_header[] =
+        "#version 300 es\n"
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+        "precision highp float;\n"
+        "#else\n"
+        "precision mediump float;\n"
+        "#endif\n";
+#else
+    static const char k_vs[] =
+        "#version 330\n"
+        "layout(location = 0) in vec2 vertexPosition;\n"
+        "out vec2 fragTexCoord;\n"
+        "out vec4 fragColor;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(vertexPosition, 0.0, 1.0);\n"
+        "    fragTexCoord = vertexPosition * 0.5 + vec2(0.5);\n"
+        "    fragColor = vec4(1.0);\n"
+        "}\n";
+    static const char k_header[] = "#version 330\n";
+#endif
+
+    const size_t hdr_len = sizeof(k_header) - 1;
+    char *full_src = (char *)malloc(hdr_len + body_len + 1);
+    if (!full_src) return (Shader){ 0 };
+
+    memcpy(full_src, k_header, hdr_len);
+    memcpy(full_src + hdr_len, body_src, body_len + 1);
+
+    Shader shader = LoadShaderFromMemory(k_vs, full_src);
+    free(full_src);
+    return shader;
+}
+
 static int get_array_uniform_loc(Shader shader, const char *base_name, const char *elem0_name)
 {
     int loc = GetShaderLocation(shader, base_name);
@@ -213,6 +260,18 @@ static void unload_fluid_ema_targets(AsciiRenderer *r)
             UnloadRenderTexture(r->fluid_ema_rt[s]);
             r->fluid_ema_rt[s].id = 0;
         }
+    }
+    if (r->fluid_cell_fg_tex.id != 0) {
+        rlUnloadTexture(r->fluid_cell_fg_tex.id);
+        r->fluid_cell_fg_tex.id = 0;
+    }
+    if (r->fluid_cell_meta_tex.id != 0) {
+        rlUnloadTexture(r->fluid_cell_meta_tex.id);
+        r->fluid_cell_meta_tex.id = 0;
+    }
+    if (r->fluid_cell_fbo != 0) {
+        rlUnloadFramebuffer(r->fluid_cell_fbo);
+        r->fluid_cell_fbo = 0;
     }
     r->ema_cap_cols = 0;
     r->ema_cap_rows = 0;
@@ -315,7 +374,8 @@ static bool ensure_fluid_raw_textures(AsciiRenderer *r, int snx, int sny)
 
 static bool ensure_fluid_ema_targets(AsciiRenderer *r, int cols, int rows)
 {
-    if (cols <= r->ema_cap_cols && rows <= r->ema_cap_rows && r->fluid_ema_rt[0].id != 0) {
+    if (cols <= r->ema_cap_cols && rows <= r->ema_cap_rows &&
+        r->fluid_ema_rt[0].id != 0 && r->fluid_cell_fbo != 0) {
         return true;
     }
 
@@ -339,6 +399,45 @@ static bool ensure_fluid_ema_targets(AsciiRenderer *r, int cols, int rows)
         EndTextureMode();
     }
 
+    /* Cell-resolution MRT FBO: attachment 0 = resolved fg RGBA8, attachment 1 = atlas tile meta RGBA8 */
+    r->fluid_cell_fbo = rlLoadFramebuffer();
+    if (r->fluid_cell_fbo == 0) {
+        unload_fluid_ema_targets(r);
+        return false;
+    }
+    unsigned int fg_id = rlLoadTexture(NULL, new_cap_cols, new_cap_rows,
+                                       RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
+    unsigned int meta_id = rlLoadTexture(NULL, new_cap_cols, new_cap_rows,
+                                         RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
+    if (fg_id == 0 || meta_id == 0) {
+        if (fg_id != 0) rlUnloadTexture(fg_id);
+        if (meta_id != 0) rlUnloadTexture(meta_id);
+        unload_fluid_ema_targets(r);
+        return false;
+    }
+    rlTextureParameters(fg_id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_NEAREST);
+    rlTextureParameters(fg_id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
+    rlTextureParameters(fg_id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_CLAMP);
+    rlTextureParameters(fg_id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_CLAMP);
+    rlTextureParameters(meta_id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_NEAREST);
+    rlTextureParameters(meta_id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_NEAREST);
+    rlTextureParameters(meta_id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_CLAMP);
+    rlTextureParameters(meta_id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_CLAMP);
+
+    rlFramebufferAttach(r->fluid_cell_fbo, fg_id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
+    rlFramebufferAttach(r->fluid_cell_fbo, meta_id, RL_ATTACHMENT_COLOR_CHANNEL1, RL_ATTACHMENT_TEXTURE2D, 0);
+    rlEnableFramebuffer(r->fluid_cell_fbo);
+    rlActiveDrawBuffers(2);
+    const bool complete = rlFramebufferComplete(r->fluid_cell_fbo);
+    rlDisableFramebuffer();
+
+    r->fluid_cell_fg_tex = (Texture2D){ fg_id, new_cap_cols, new_cap_rows, 1, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+    r->fluid_cell_meta_tex = (Texture2D){ meta_id, new_cap_cols, new_cap_rows, 1, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+    if (!complete) {
+        unload_fluid_ema_targets(r);
+        return false;
+    }
+
     r->ema_cap_cols = new_cap_cols;
     r->ema_cap_rows = new_cap_rows;
     r->ema_valid = false;
@@ -347,17 +446,27 @@ static bool ensure_fluid_ema_targets(AsciiRenderer *r, int cols, int rows)
 
 static bool init_fluid_gpu_pipeline(AsciiRenderer *r)
 {
-    r->fluid_ema_shader = load_frag_shader(k_fluid_ema_frag_src, sizeof(k_fluid_ema_frag_src) - 1);
+    r->fluid_ema_shader = load_fs_frag_shader(k_fluid_ema_frag_src, sizeof(k_fluid_ema_frag_src) - 1);
+    r->fluid_cell_shader = load_fs_frag_shader(k_fluid_cell_frag_src, sizeof(k_fluid_cell_frag_src) - 1);
     r->fluid_draw_shader = load_frag_shader(k_fluid_draw_frag_src, sizeof(k_fluid_draw_frag_src) - 1);
-    if (r->fluid_ema_shader.id == 0 || r->fluid_draw_shader.id == 0) {
-        if (r->fluid_ema_shader.id != 0) {
-            UnloadShader(r->fluid_ema_shader);
-            r->fluid_ema_shader.id = 0;
-        }
-        if (r->fluid_draw_shader.id != 0) {
-            UnloadShader(r->fluid_draw_shader);
-            r->fluid_draw_shader.id = 0;
-        }
+
+    static const float k_fs_tri[6] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+    r->fs_vao = rlLoadVertexArray();
+    if (r->fs_vao != 0) {
+        rlEnableVertexArray(r->fs_vao);
+        r->fs_vbo = rlLoadVertexBuffer(k_fs_tri, (int)sizeof(k_fs_tri), false);
+        rlSetVertexAttribute(0, 2, RL_FLOAT, false, 0, 0);
+        rlEnableVertexAttribute(0);
+        rlDisableVertexArray();
+    }
+
+    if (r->fluid_ema_shader.id == 0 || r->fluid_cell_shader.id == 0 ||
+        r->fluid_draw_shader.id == 0 || r->fs_vao == 0 || r->fs_vbo == 0) {
+        if (r->fluid_ema_shader.id != 0) { UnloadShader(r->fluid_ema_shader); r->fluid_ema_shader.id = 0; }
+        if (r->fluid_cell_shader.id != 0) { UnloadShader(r->fluid_cell_shader); r->fluid_cell_shader.id = 0; }
+        if (r->fluid_draw_shader.id != 0) { UnloadShader(r->fluid_draw_shader); r->fluid_draw_shader.id = 0; }
+        if (r->fs_vao != 0) { rlUnloadVertexArray(r->fs_vao); r->fs_vao = 0; }
+        if (r->fs_vbo != 0) { rlUnloadVertexBuffer(r->fs_vbo); r->fs_vbo = 0; }
         r->fluid_gpu_ready = false;
         return false;
     }
@@ -372,33 +481,55 @@ static bool init_fluid_gpu_pipeline(AsciiRenderer *r)
     r->ema_loc_resized = GetShaderLocation(r->fluid_ema_shader, "u_resized");
     r->ema_loc_viz_mode = GetShaderLocation(r->fluid_ema_shader, "u_viz_mode");
 
-    r->fdraw_loc_tex_raw = GetShaderLocation(r->fluid_draw_shader, "u_tex_fluid_raw");
-    r->fdraw_loc_tex_ema = GetShaderLocation(r->fluid_draw_shader, "u_tex_fluid_ema");
-    r->fdraw_loc_tex_overlay_meta = GetShaderLocation(r->fluid_draw_shader, "u_tex_overlay_meta");
+    /* Bind fixed texture unit indices ONCE for direct VAO passes */
+    {
+        int u0 = 0, u1 = 1;
+        rlEnableShader(r->fluid_ema_shader.id);
+        if (r->ema_loc_tex_raw >= 0) rlSetUniform(r->ema_loc_tex_raw, &u0, SHADER_UNIFORM_INT, 1);
+        if (r->ema_loc_tex_prev >= 0) rlSetUniform(r->ema_loc_tex_prev, &u1, SHADER_UNIFORM_INT, 1);
+        rlDisableShader();
+    }
+
+    r->fcell_loc_tex_raw = GetShaderLocation(r->fluid_cell_shader, "u_tex_fluid_raw");
+    r->fcell_loc_tex_ema = GetShaderLocation(r->fluid_cell_shader, "u_tex_fluid_ema");
+    r->fcell_loc_tex_overlay_meta = GetShaderLocation(r->fluid_cell_shader, "u_tex_overlay_meta");
+    r->fcell_loc_grid_size = GetShaderLocation(r->fluid_cell_shader, "u_grid_size");
+    r->fcell_loc_atlas_grid = GetShaderLocation(r->fluid_cell_shader, "u_atlas_grid");
+    r->fcell_loc_viz_mode = GetShaderLocation(r->fluid_cell_shader, "u_viz_mode");
+    r->fcell_loc_palette_mode = GetShaderLocation(r->fluid_cell_shader, "u_palette_mode");
+    r->fcell_loc_gravity_dir = GetShaderLocation(r->fluid_cell_shader, "u_gravity_dir");
+    r->fcell_loc_braille_base = GetShaderLocation(r->fluid_cell_shader, "u_braille_base_tile");
+    r->fcell_loc_palette_count = GetShaderLocation(r->fluid_cell_shader, "u_palette_count");
+    r->fcell_loc_palette_tiles = get_array_uniform_loc(r->fluid_cell_shader, "u_palette_tiles", "u_palette_tiles[0]");
+    r->fcell_loc_extra_tiles = get_array_uniform_loc(r->fluid_cell_shader, "u_extra_tiles", "u_extra_tiles[0]");
+    r->fcell_loc_dot_tile = GetShaderLocation(r->fluid_cell_shader, "u_dot_tile");
+    r->fcell_loc_dot_color = GetShaderLocation(r->fluid_cell_shader, "u_dot_color");
+    r->fcell_loc_water_deep = GetShaderLocation(r->fluid_cell_shader, "u_water_deep");
+    r->fcell_loc_water_mid = GetShaderLocation(r->fluid_cell_shader, "u_water_mid");
+    r->fcell_loc_water_crest = GetShaderLocation(r->fluid_cell_shader, "u_water_crest");
+    r->fcell_loc_water_foam = GetShaderLocation(r->fluid_cell_shader, "u_water_foam");
+    r->fcell_loc_accent = GetShaderLocation(r->fluid_cell_shader, "u_accent");
+    r->fcell_loc_text_muted = GetShaderLocation(r->fluid_cell_shader, "u_text_muted");
+
+    {
+        int u0 = 0, u1 = 1, u2 = 2;
+        rlEnableShader(r->fluid_cell_shader.id);
+        if (r->fcell_loc_tex_raw >= 0) rlSetUniform(r->fcell_loc_tex_raw, &u0, SHADER_UNIFORM_INT, 1);
+        if (r->fcell_loc_tex_ema >= 0) rlSetUniform(r->fcell_loc_tex_ema, &u1, SHADER_UNIFORM_INT, 1);
+        if (r->fcell_loc_tex_overlay_meta >= 0) rlSetUniform(r->fcell_loc_tex_overlay_meta, &u2, SHADER_UNIFORM_INT, 1);
+        rlDisableShader();
+    }
+
+    r->fdraw_loc_tex_cell_fg = GetShaderLocation(r->fluid_draw_shader, "u_tex_cell_fg");
+    r->fdraw_loc_tex_cell_meta = GetShaderLocation(r->fluid_draw_shader, "u_tex_cell_meta");
     r->fdraw_loc_grid_origin = GetShaderLocation(r->fluid_draw_shader, "u_grid_origin");
     r->fdraw_loc_cell_size = GetShaderLocation(r->fluid_draw_shader, "u_cell_size");
     r->fdraw_loc_grid_size = GetShaderLocation(r->fluid_draw_shader, "u_grid_size");
-    r->fdraw_loc_tex_size = GetShaderLocation(r->fluid_draw_shader, "u_tex_size");
     r->fdraw_loc_screen_size = GetShaderLocation(r->fluid_draw_shader, "u_screen_size");
     r->fdraw_loc_render_size = GetShaderLocation(r->fluid_draw_shader, "u_render_size");
     r->fdraw_loc_atlas_grid = GetShaderLocation(r->fluid_draw_shader, "u_atlas_grid");
     r->fdraw_loc_tile_size = GetShaderLocation(r->fluid_draw_shader, "u_tile_size");
-    r->fdraw_loc_viz_mode = GetShaderLocation(r->fluid_draw_shader, "u_viz_mode");
-    r->fdraw_loc_palette_mode = GetShaderLocation(r->fluid_draw_shader, "u_palette_mode");
-    r->fdraw_loc_gravity_dir = GetShaderLocation(r->fluid_draw_shader, "u_gravity_dir");
-    r->fdraw_loc_braille_base = GetShaderLocation(r->fluid_draw_shader, "u_braille_base_tile");
-    r->fdraw_loc_palette_count = GetShaderLocation(r->fluid_draw_shader, "u_palette_count");
-    r->fdraw_loc_palette_tiles = get_array_uniform_loc(r->fluid_draw_shader, "u_palette_tiles", "u_palette_tiles[0]");
-    r->fdraw_loc_extra_tiles = get_array_uniform_loc(r->fluid_draw_shader, "u_extra_tiles", "u_extra_tiles[0]");
-    r->fdraw_loc_dot_tile = GetShaderLocation(r->fluid_draw_shader, "u_dot_tile");
     r->fdraw_loc_grid_bg = GetShaderLocation(r->fluid_draw_shader, "u_grid_bg");
-    r->fdraw_loc_dot_color = GetShaderLocation(r->fluid_draw_shader, "u_dot_color");
-    r->fdraw_loc_water_deep = GetShaderLocation(r->fluid_draw_shader, "u_water_deep");
-    r->fdraw_loc_water_mid = GetShaderLocation(r->fluid_draw_shader, "u_water_mid");
-    r->fdraw_loc_water_crest = GetShaderLocation(r->fluid_draw_shader, "u_water_crest");
-    r->fdraw_loc_water_foam = GetShaderLocation(r->fluid_draw_shader, "u_water_foam");
-    r->fdraw_loc_accent = GetShaderLocation(r->fluid_draw_shader, "u_accent");
-    r->fdraw_loc_text_muted = GetShaderLocation(r->fluid_draw_shader, "u_text_muted");
 
     r->fluid_gpu_ready = true;
     return true;
@@ -512,9 +643,12 @@ void ascii_renderer_free(AsciiRenderer *renderer)
     unload_cell_textures(renderer);
     unload_fluid_raw_textures(renderer);
     unload_fluid_ema_targets(renderer);
+    if (renderer->fs_vao != 0) rlUnloadVertexArray(renderer->fs_vao);
+    if (renderer->fs_vbo != 0) rlUnloadVertexBuffer(renderer->fs_vbo);
     if (renderer->white_tex.id != 0) UnloadTexture(renderer->white_tex);
     if (renderer->atlas_rt.id != 0) UnloadRenderTexture(renderer->atlas_rt);
     if (renderer->fluid_ema_shader.id != 0) UnloadShader(renderer->fluid_ema_shader);
+    if (renderer->fluid_cell_shader.id != 0) UnloadShader(renderer->fluid_cell_shader);
     if (renderer->fluid_draw_shader.id != 0) UnloadShader(renderer->fluid_draw_shader);
     if (renderer->shader.id != 0) UnloadShader(renderer->shader);
     free(renderer->buf_fluid_raw);
@@ -534,9 +668,15 @@ void ascii_renderer_reset_fluid_ema(AsciiRenderer *renderer)
     renderer->ema_valid = false;
 }
 
-static bool pack_ascii_grid(const AsciiRenderer *renderer, const AsciiGrid *grid,
-                            int shadow_px, uint8_t *restrict dst_fg,
-                            uint8_t *restrict dst_bg, uint8_t *restrict dst_meta)
+typedef struct {
+    int r0;
+    int r1; /* inclusive */
+} AsciiRowBand;
+
+static int pack_ascii_grid(const AsciiRenderer *renderer, const AsciiGrid *grid,
+                           int shadow_px, uint8_t *restrict dst_fg,
+                           uint8_t *restrict dst_bg, uint8_t *restrict dst_meta,
+                           AsciiRowBand out_bands[2])
 {
     const int cols = grid->cols;
     const int rows = grid->rows;
@@ -545,11 +685,12 @@ static bool pack_ascii_grid(const AsciiRenderer *renderer, const AsciiGrid *grid
     uint32_t *restrict bg32 = (uint32_t *)(void *)dst_bg;
     uint32_t *restrict meta32 = (uint32_t *)(void *)dst_meta;
 
-    bool any_visible = false;
+    int band_count = 0;
     bool prev_row_raised = false;
 
     for (int r = 0; r < rows; r++) {
         const int row_base = r * cols;
+        bool row_visible = false;
         bool cur_row_raised = false;
         bool prev_cell_raised = false;
 
@@ -564,7 +705,7 @@ static bool pack_ascii_grid(const AsciiRenderer *renderer, const AsciiGrid *grid
             if (!has_glyph) {
                 fg32[i] = 0u;
                 bg32[i] = bg_u32;
-                if (cell->bg.a != 0) any_visible = true;
+                if (cell->bg.a != 0) row_visible = true;
 
                 if (shadow_px > 0 && (prev_cell_raised || prev_row_raised)) {
                     uint8_t hint = 0u;
@@ -572,7 +713,7 @@ static bool pack_ascii_grid(const AsciiRenderer *renderer, const AsciiGrid *grid
                         (r > 0 && dst_meta[(i - cols) * 4 + 2] == 255u) ||
                         (c > 0 && r > 0 && dst_meta[(i - cols - 1) * 4 + 2] == 255u)) {
                         hint = 128u;
-                        any_visible = true;
+                        row_visible = true;
                     }
                     meta32[i] = (uint32_t)hint << 16;
                 } else {
@@ -582,7 +723,7 @@ static bool pack_ascii_grid(const AsciiRenderer *renderer, const AsciiGrid *grid
                 continue;
             }
 
-            any_visible = true;
+            row_visible = true;
             fg32[i] = (uint32_t)cell->fg.r | ((uint32_t)cell->fg.g << 8) |
                       ((uint32_t)cell->fg.b << 16) | ((uint32_t)cell->fg.a << 24);
             bg32[i] = bg_u32;
@@ -606,13 +747,41 @@ static bool pack_ascii_grid(const AsciiRenderer *renderer, const AsciiGrid *grid
                         ((uint32_t)raised_hint << 16) | (255u << 24);
         }
         prev_row_raised = cur_row_raised;
+
+        if (row_visible) {
+            if (band_count == 0) {
+                out_bands[0].r0 = r;
+                out_bands[0].r1 = r;
+                band_count = 1;
+            } else if (r <= out_bands[band_count - 1].r1 + 2) {
+                out_bands[band_count - 1].r1 = r;
+            } else if (band_count < 2) {
+                out_bands[1].r0 = r;
+                out_bands[1].r1 = r;
+                band_count = 2;
+            } else {
+                /* Keep the largest gap split (typically top hero bar vs bottom HUD/content) */
+                const int gap01 = out_bands[1].r0 - out_bands[0].r1;
+                const int gap12 = r - out_bands[1].r1;
+                if (gap01 <= gap12) {
+                    out_bands[0].r1 = out_bands[1].r1;
+                    out_bands[1].r0 = r;
+                    out_bands[1].r1 = r;
+                } else {
+                    out_bands[1].r1 = r;
+                }
+            }
+        }
     }
-    return any_visible;
+    return band_count;
 }
 
 static void draw_grid_slot(AsciiRenderer *renderer, const AsciiGrid *grid, int slot,
-                           int shadow_px, Color shadow_color)
+                           int shadow_px, Color shadow_color,
+                           const AsciiRowBand *bands, int band_count)
 {
+    if (band_count <= 0) return;
+
     const float origin_v[2] = { grid->origin_x, grid->origin_y };
     const float cell_v[2] = { grid->cell_w, grid->cell_h };
     const float grid_v[2] = { (float)grid->cols, (float)grid->rows };
@@ -624,16 +793,18 @@ static void draw_grid_slot(AsciiRenderer *renderer, const AsciiGrid *grid, int s
     float shadow_col_v[4];
     color_to_vec4(shadow_color, shadow_col_v);
 
-    SetShaderValue(renderer->shader, renderer->loc_grid_origin, origin_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->shader, renderer->loc_cell_size, cell_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->shader, renderer->loc_grid_size, grid_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->shader, renderer->loc_tex_size, tex_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->shader, renderer->loc_screen_size, screen_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->shader, renderer->loc_render_size, render_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->shader, renderer->loc_atlas_grid, atlas_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->shader, renderer->loc_tile_size, tile_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->shader, renderer->loc_shadow_px, &shadow_px, SHADER_UNIFORM_INT);
-    SetShaderValue(renderer->shader, renderer->loc_shadow_color, shadow_col_v, SHADER_UNIFORM_VEC4);
+    rlEnableShader(renderer->shader.id);
+    if (renderer->loc_grid_origin >= 0) rlSetUniform(renderer->loc_grid_origin, origin_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->loc_cell_size >= 0) rlSetUniform(renderer->loc_cell_size, cell_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->loc_grid_size >= 0) rlSetUniform(renderer->loc_grid_size, grid_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->loc_tex_size >= 0) rlSetUniform(renderer->loc_tex_size, tex_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->loc_screen_size >= 0) rlSetUniform(renderer->loc_screen_size, screen_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->loc_render_size >= 0) rlSetUniform(renderer->loc_render_size, render_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->loc_atlas_grid >= 0) rlSetUniform(renderer->loc_atlas_grid, atlas_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->loc_tile_size >= 0) rlSetUniform(renderer->loc_tile_size, tile_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->loc_shadow_px >= 0) rlSetUniform(renderer->loc_shadow_px, &shadow_px, SHADER_UNIFORM_INT, 1);
+    if (renderer->loc_shadow_color >= 0) rlSetUniform(renderer->loc_shadow_color, shadow_col_v, SHADER_UNIFORM_VEC4, 1);
+    rlDisableShader();
 
     /* Exact Porter-Duff source-over compositing so multi-pass UI + canvas layers
      * preserve destination alpha cleanly on transparent desktop windows */
@@ -647,10 +818,22 @@ static void draw_grid_slot(AsciiRenderer *renderer, const AsciiGrid *grid, int s
     SetShaderValueTexture(renderer->shader, renderer->loc_tex_meta, renderer->tex_meta[slot]);
     SetShaderValueTexture(renderer->shader, renderer->loc_tex_atlas, renderer->atlas_rt.texture);
 
-    DrawTexturePro(renderer->white_tex,
-                   (Rectangle){ 0.0f, 0.0f, 1.0f, 1.0f },
-                   (Rectangle){ 0.0f, 0.0f, screen_v[0], screen_v[1] },
-                   (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
+    const float qx0 = fmaxf(0.0f, floorf(grid->origin_x));
+    const float qx1 = fminf(screen_v[0], ceilf(grid->origin_x + (float)grid->cols * grid->cell_w));
+    const float qw = fmaxf(0.0f, qx1 - qx0);
+    const float max_y = fminf(screen_v[1], ceilf(grid->origin_y + (float)grid->rows * grid->cell_h));
+
+    for (int b = 0; b < band_count; b++) {
+        const float qy0 = fmaxf(0.0f, floorf(grid->origin_y + (float)bands[b].r0 * grid->cell_h));
+        const float qy1 = fminf(max_y, ceilf(grid->origin_y + (float)(bands[b].r1 + 1) * grid->cell_h));
+        const float qh = fmaxf(0.0f, qy1 - qy0);
+        if (qw > 0.0f && qh > 0.0f) {
+            DrawTexturePro(renderer->white_tex,
+                           (Rectangle){ 0.0f, 0.0f, 1.0f, 1.0f },
+                           (Rectangle){ qx0, qy0, qw, qh },
+                           (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
+        }
+    }
     EndShaderMode();
     EndBlendMode();
 }
@@ -691,31 +874,39 @@ static void update_fluid_ema_pass(AsciiRenderer *renderer, Texture2D raw_tex,
     const float sim_v[2] = { (float)sim_nx, (float)sim_ny };
     const float alpha_v[2] = { alpha_rise, alpha_fall };
 
-    SetShaderValue(renderer->fluid_ema_shader, renderer->ema_loc_grid_size, grid_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->fluid_ema_shader, renderer->ema_loc_prev_grid_size, prev_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->fluid_ema_shader, renderer->ema_loc_sim_size, sim_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->fluid_ema_shader, renderer->ema_loc_alpha, alpha_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(renderer->fluid_ema_shader, renderer->ema_loc_has_prev, &has_prev, SHADER_UNIFORM_INT);
-    SetShaderValue(renderer->fluid_ema_shader, renderer->ema_loc_resized, &resized, SHADER_UNIFORM_INT);
-    SetShaderValue(renderer->fluid_ema_shader, renderer->ema_loc_viz_mode, &viz_mode, SHADER_UNIFORM_INT);
+    /* Direct static VAO pass into bottom-left (0..grid_cols, 0..grid_rows) of ping-pong EMA FBO */
+    rlDrawRenderBatchActive();
+    rlDisableColorBlend();
+    rlDisableDepthTest();
+    rlEnableVertexArray(renderer->fs_vao);
+    rlEnableShader(renderer->fluid_ema_shader.id);
 
-    /* Render into bottom-left (0..cols, 0..rows) of the ping-pong FBO with raw RGBA overwrite */
-    BeginTextureMode(renderer->fluid_ema_rt[dst_ema]);
-    rlSetBlendFactorsSeparate(RL_ONE, RL_ZERO, RL_ONE, RL_ZERO, RL_FUNC_ADD, RL_FUNC_ADD);
-    BeginBlendMode(BLEND_CUSTOM_SEPARATE);
-    BeginShaderMode(renderer->fluid_ema_shader);
-    SetShaderValueTexture(renderer->fluid_ema_shader, renderer->ema_loc_tex_raw, raw_tex);
-    SetShaderValueTexture(renderer->fluid_ema_shader, renderer->ema_loc_tex_prev,
-                          renderer->fluid_ema_rt[src_ema].texture);
+    if (renderer->ema_loc_grid_size >= 0) rlSetUniform(renderer->ema_loc_grid_size, grid_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->ema_loc_prev_grid_size >= 0) rlSetUniform(renderer->ema_loc_prev_grid_size, prev_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->ema_loc_sim_size >= 0) rlSetUniform(renderer->ema_loc_sim_size, sim_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->ema_loc_alpha >= 0) rlSetUniform(renderer->ema_loc_alpha, alpha_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->ema_loc_has_prev >= 0) rlSetUniform(renderer->ema_loc_has_prev, &has_prev, SHADER_UNIFORM_INT, 1);
+    if (renderer->ema_loc_resized >= 0) rlSetUniform(renderer->ema_loc_resized, &resized, SHADER_UNIFORM_INT, 1);
+    if (renderer->ema_loc_viz_mode >= 0) rlSetUniform(renderer->ema_loc_viz_mode, &viz_mode, SHADER_UNIFORM_INT, 1);
 
-    const float dst_y = (float)(renderer->ema_cap_rows - grid_rows);
-    DrawTexturePro(renderer->white_tex,
-                   (Rectangle){ 0.0f, 0.0f, 1.0f, 1.0f },
-                   (Rectangle){ 0.0f, dst_y, (float)grid_cols, (float)grid_rows },
-                   (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
-    EndShaderMode();
-    EndBlendMode();
-    EndTextureMode();
+    rlActiveTextureSlot(0);
+    rlEnableTexture(raw_tex.id);
+    rlActiveTextureSlot(1);
+    rlEnableTexture(renderer->fluid_ema_rt[src_ema].texture.id);
+
+    rlEnableFramebuffer(renderer->fluid_ema_rt[dst_ema].id);
+    rlViewport(0, 0, grid_cols, grid_rows);
+    rlDrawVertexArray(0, 3);
+
+    rlActiveTextureSlot(1);
+    rlDisableTexture();
+    rlActiveTextureSlot(0);
+    rlDisableTexture();
+    rlDisableVertexArray();
+    rlDisableShader();
+    rlDisableFramebuffer();
+    rlViewport(0, 0, GetRenderWidth(), GetRenderHeight());
+    rlEnableColorBlend();
 
     renderer->ema_slot = dst_ema;
     renderer->ema_prev_cols = grid_cols;
@@ -767,17 +958,24 @@ void ascii_renderer_draw_fluid_canvas(AsciiRenderer *renderer, const AsciiGrid *
         return;
     }
 
-    /* Pack sparse overlay grid once and share tex_meta[slot] between fluid mask & overlay draw */
-    const bool any_overlay = pack_ascii_grid(renderer, overlay_grid, shadow_px,
-                                             renderer->buf_fg, renderer->buf_bg, renderer->buf_meta);
+    /* Pack sparse overlay grid once into dirty row bands; share tex_meta[slot] with fluid cell resolve */
+    AsciiRowBand ov_bands[2];
+    const int ov_band_count = pack_ascii_grid(renderer, overlay_grid, shadow_px,
+                                              renderer->buf_fg, renderer->buf_bg,
+                                              renderer->buf_meta, ov_bands);
     const int slot = renderer->tex_slot;
     renderer->tex_slot = (renderer->tex_slot + 1) % ASCII_RENDERER_TEX_SLOTS;
 
-    const Rectangle upload_rect = { 0.0f, 0.0f, (float)overlay_grid->cols, (float)overlay_grid->rows };
-    UpdateTextureRec(renderer->tex_meta[slot], upload_rect, renderer->buf_meta);
-    if (any_overlay) {
-        UpdateTextureRec(renderer->tex_fg[slot], upload_rect, renderer->buf_fg);
-        UpdateTextureRec(renderer->tex_bg[slot], upload_rect, renderer->buf_bg);
+    const int cols = overlay_grid->cols;
+    const int rows = overlay_grid->rows;
+    const Rectangle full_rect = { 0.0f, 0.0f, (float)cols, (float)rows };
+    UpdateTextureRec(renderer->tex_meta[slot], full_rect, renderer->buf_meta);
+    for (int b = 0; b < ov_band_count; b++) {
+        const int bh = ov_bands[b].r1 - ov_bands[b].r0 + 1;
+        const size_t byte_off = (size_t)ov_bands[b].r0 * (size_t)cols * 4u;
+        const Rectangle band_rect = { 0.0f, (float)ov_bands[b].r0, (float)cols, (float)bh };
+        UpdateTextureRec(renderer->tex_fg[slot], band_rect, renderer->buf_fg + byte_off);
+        UpdateTextureRec(renderer->tex_bg[slot], band_rect, renderer->buf_bg + byte_off);
     }
 
     /* Resolve palette & extra glyph tile indices on CPU so fragment shader does zero LUT work */
@@ -857,8 +1055,7 @@ void ascii_renderer_draw_fluid_canvas(AsciiRenderer *renderer, const AsciiGrid *
 
     const float origin_v[2] = { overlay_grid->origin_x, overlay_grid->origin_y };
     const float cell_v[2] = { overlay_grid->cell_w, overlay_grid->cell_h };
-    const float grid_v[2] = { (float)overlay_grid->cols, (float)overlay_grid->rows };
-    const float tex_v[2] = { (float)renderer->tex_cap_cols, (float)renderer->tex_cap_rows };
+    const float grid_v[2] = { (float)cols, (float)rows };
     const float screen_v[2] = { (float)GetScreenWidth(), (float)GetScreenHeight() };
     const float render_v[2] = { (float)GetRenderWidth(), (float)GetRenderHeight() };
     const float atlas_v[2] = { (float)renderer->atlas_cols, (float)renderer->atlas_rows };
@@ -874,56 +1071,92 @@ void ascii_renderer_draw_fluid_canvas(AsciiRenderer *renderer, const AsciiGrid *
     color_to_vec4(palette->accent, acc_v);
     color_to_vec4(palette->text_muted, mut_v);
 
-    Shader fs = renderer->fluid_draw_shader;
-    SetShaderValue(fs, renderer->fdraw_loc_grid_origin, origin_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(fs, renderer->fdraw_loc_cell_size, cell_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(fs, renderer->fdraw_loc_grid_size, grid_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(fs, renderer->fdraw_loc_tex_size, tex_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(fs, renderer->fdraw_loc_screen_size, screen_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(fs, renderer->fdraw_loc_render_size, render_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(fs, renderer->fdraw_loc_atlas_grid, atlas_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(fs, renderer->fdraw_loc_tile_size, tile_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(fs, renderer->fdraw_loc_viz_mode, &viz_mode, SHADER_UNIFORM_INT);
-    SetShaderValue(fs, renderer->fdraw_loc_palette_mode, &palette_mode, SHADER_UNIFORM_INT);
-    SetShaderValue(fs, renderer->fdraw_loc_gravity_dir, &grav_dir, SHADER_UNIFORM_INT);
-    SetShaderValue(fs, renderer->fdraw_loc_braille_base, &braille_base, SHADER_UNIFORM_INT);
-    SetShaderValue(fs, renderer->fdraw_loc_palette_count, &palette_count, SHADER_UNIFORM_INT);
-    if (renderer->fdraw_loc_palette_tiles >= 0) {
-        SetShaderValueV(fs, renderer->fdraw_loc_palette_tiles, palette_tiles, SHADER_UNIFORM_INT, 16);
-    }
-    if (renderer->fdraw_loc_extra_tiles >= 0) {
-        SetShaderValueV(fs, renderer->fdraw_loc_extra_tiles, extra_tiles, SHADER_UNIFORM_INT, 8);
-    }
-    SetShaderValue(fs, renderer->fdraw_loc_dot_tile, &dot_tile, SHADER_UNIFORM_INT);
-    SetShaderValue(fs, renderer->fdraw_loc_grid_bg, grid_bg_v, SHADER_UNIFORM_VEC4);
-    SetShaderValue(fs, renderer->fdraw_loc_dot_color, dot_col_v, SHADER_UNIFORM_VEC4);
-    SetShaderValue(fs, renderer->fdraw_loc_water_deep, w_deep_v, SHADER_UNIFORM_VEC4);
-    SetShaderValue(fs, renderer->fdraw_loc_water_mid, w_mid_v, SHADER_UNIFORM_VEC4);
-    SetShaderValue(fs, renderer->fdraw_loc_water_crest, w_crest_v, SHADER_UNIFORM_VEC4);
-    SetShaderValue(fs, renderer->fdraw_loc_water_foam, w_foam_v, SHADER_UNIFORM_VEC4);
-    SetShaderValue(fs, renderer->fdraw_loc_accent, acc_v, SHADER_UNIFORM_VEC4);
-    SetShaderValue(fs, renderer->fdraw_loc_text_muted, mut_v, SHADER_UNIFORM_VEC4);
+    /* Pass 1A: Cell-resolution MRT resolve (cols x rows — ~300x fewer pixels than screen!).
+     * Computes Braille 8-dot mask, crest neighbors, viz mode & color gradient ONCE per cell. */
+    rlDrawRenderBatchActive();
+    rlDisableColorBlend();
+    rlDisableDepthTest();
+    rlEnableVertexArray(renderer->fs_vao);
+    rlEnableShader(renderer->fluid_cell_shader.id);
 
-    /* Pass 1: GPU Fluid-to-ASCII + backdrop dots (3 extra textures <= RL_DEFAULT_BATCH_MAX_TEXTURE_UNITS=4) */
+    if (renderer->fcell_loc_grid_size >= 0) rlSetUniform(renderer->fcell_loc_grid_size, grid_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->fcell_loc_atlas_grid >= 0) rlSetUniform(renderer->fcell_loc_atlas_grid, atlas_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->fcell_loc_viz_mode >= 0) rlSetUniform(renderer->fcell_loc_viz_mode, &viz_mode, SHADER_UNIFORM_INT, 1);
+    if (renderer->fcell_loc_palette_mode >= 0) rlSetUniform(renderer->fcell_loc_palette_mode, &palette_mode, SHADER_UNIFORM_INT, 1);
+    if (renderer->fcell_loc_gravity_dir >= 0) rlSetUniform(renderer->fcell_loc_gravity_dir, &grav_dir, SHADER_UNIFORM_INT, 1);
+    if (renderer->fcell_loc_braille_base >= 0) rlSetUniform(renderer->fcell_loc_braille_base, &braille_base, SHADER_UNIFORM_INT, 1);
+    if (renderer->fcell_loc_palette_count >= 0) rlSetUniform(renderer->fcell_loc_palette_count, &palette_count, SHADER_UNIFORM_INT, 1);
+    if (renderer->fcell_loc_palette_tiles >= 0) rlSetUniform(renderer->fcell_loc_palette_tiles, palette_tiles, SHADER_UNIFORM_INT, 16);
+    if (renderer->fcell_loc_extra_tiles >= 0) rlSetUniform(renderer->fcell_loc_extra_tiles, extra_tiles, SHADER_UNIFORM_INT, 8);
+    if (renderer->fcell_loc_dot_tile >= 0) rlSetUniform(renderer->fcell_loc_dot_tile, &dot_tile, SHADER_UNIFORM_INT, 1);
+    if (renderer->fcell_loc_dot_color >= 0) rlSetUniform(renderer->fcell_loc_dot_color, dot_col_v, SHADER_UNIFORM_VEC4, 1);
+    if (renderer->fcell_loc_water_deep >= 0) rlSetUniform(renderer->fcell_loc_water_deep, w_deep_v, SHADER_UNIFORM_VEC4, 1);
+    if (renderer->fcell_loc_water_mid >= 0) rlSetUniform(renderer->fcell_loc_water_mid, w_mid_v, SHADER_UNIFORM_VEC4, 1);
+    if (renderer->fcell_loc_water_crest >= 0) rlSetUniform(renderer->fcell_loc_water_crest, w_crest_v, SHADER_UNIFORM_VEC4, 1);
+    if (renderer->fcell_loc_water_foam >= 0) rlSetUniform(renderer->fcell_loc_water_foam, w_foam_v, SHADER_UNIFORM_VEC4, 1);
+    if (renderer->fcell_loc_accent >= 0) rlSetUniform(renderer->fcell_loc_accent, acc_v, SHADER_UNIFORM_VEC4, 1);
+    if (renderer->fcell_loc_text_muted >= 0) rlSetUniform(renderer->fcell_loc_text_muted, mut_v, SHADER_UNIFORM_VEC4, 1);
+
+    rlActiveTextureSlot(0);
+    rlEnableTexture(renderer->active_fluid_raw_tex.id);
+    rlActiveTextureSlot(1);
+    rlEnableTexture(renderer->fluid_ema_rt[renderer->ema_slot].texture.id);
+    rlActiveTextureSlot(2);
+    rlEnableTexture(renderer->tex_meta[slot].id);
+
+    rlEnableFramebuffer(renderer->fluid_cell_fbo);
+    rlViewport(0, 0, cols, rows);
+    rlDrawVertexArray(0, 3);
+
+    rlActiveTextureSlot(2);
+    rlDisableTexture();
+    rlActiveTextureSlot(1);
+    rlDisableTexture();
+    rlActiveTextureSlot(0);
+    rlDisableTexture();
+    rlDisableVertexArray();
+    rlDisableShader();
+    rlDisableFramebuffer();
+    rlViewport(0, 0, GetRenderWidth(), GetRenderHeight());
+    rlEnableColorBlend();
+
+    /* Pass 1B: Ultra-thin screen draw (1 fetch on empty air, 3 fetches on wet pixels) */
+    Shader fs = renderer->fluid_draw_shader;
+    rlEnableShader(fs.id);
+    if (renderer->fdraw_loc_grid_origin >= 0) rlSetUniform(renderer->fdraw_loc_grid_origin, origin_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->fdraw_loc_cell_size >= 0) rlSetUniform(renderer->fdraw_loc_cell_size, cell_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->fdraw_loc_grid_size >= 0) rlSetUniform(renderer->fdraw_loc_grid_size, grid_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->fdraw_loc_screen_size >= 0) rlSetUniform(renderer->fdraw_loc_screen_size, screen_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->fdraw_loc_render_size >= 0) rlSetUniform(renderer->fdraw_loc_render_size, render_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->fdraw_loc_atlas_grid >= 0) rlSetUniform(renderer->fdraw_loc_atlas_grid, atlas_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->fdraw_loc_tile_size >= 0) rlSetUniform(renderer->fdraw_loc_tile_size, tile_v, SHADER_UNIFORM_VEC2, 1);
+    if (renderer->fdraw_loc_grid_bg >= 0) rlSetUniform(renderer->fdraw_loc_grid_bg, grid_bg_v, SHADER_UNIFORM_VEC4, 1);
+    rlDisableShader();
+
     rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA,
                               RL_ONE, RL_ONE_MINUS_SRC_ALPHA,
                               RL_FUNC_ADD, RL_FUNC_ADD);
     BeginBlendMode(BLEND_CUSTOM_SEPARATE);
     BeginShaderMode(fs);
-    SetShaderValueTexture(fs, renderer->fdraw_loc_tex_raw, renderer->active_fluid_raw_tex);
-    SetShaderValueTexture(fs, renderer->fdraw_loc_tex_ema, renderer->fluid_ema_rt[renderer->ema_slot].texture);
-    SetShaderValueTexture(fs, renderer->fdraw_loc_tex_overlay_meta, renderer->tex_meta[slot]);
+    SetShaderValueTexture(fs, renderer->fdraw_loc_tex_cell_fg, renderer->fluid_cell_fg_tex);
+    SetShaderValueTexture(fs, renderer->fdraw_loc_tex_cell_meta, renderer->fluid_cell_meta_tex);
 
-    DrawTexturePro(renderer->atlas_rt.texture,
-                   (Rectangle){ 0.0f, 0.0f, 1.0f, 1.0f },
-                   (Rectangle){ 0.0f, 0.0f, screen_v[0], screen_v[1] },
-                   (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
+    const float fx0 = fmaxf(0.0f, floorf(overlay_grid->origin_x));
+    const float fy0 = fmaxf(0.0f, floorf(overlay_grid->origin_y));
+    const float fx1 = fminf(screen_v[0], ceilf(overlay_grid->origin_x + (float)cols * overlay_grid->cell_w));
+    const float fy1 = fminf(screen_v[1], ceilf(overlay_grid->origin_y + (float)rows * overlay_grid->cell_h));
+    if (fx1 > fx0 && fy1 > fy0) {
+        DrawTexturePro(renderer->atlas_rt.texture,
+                       (Rectangle){ 0.0f, 0.0f, 1.0f, 1.0f },
+                       (Rectangle){ fx0, fy0, fx1 - fx0, fy1 - fy0 },
+                       (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
+    }
     EndShaderMode();
     EndBlendMode();
 
-    /* Pass 2: Sparse overlay glyphs + raised drop shadows (reuses already-uploaded slot) */
-    if (any_overlay) {
-        draw_grid_slot(renderer, overlay_grid, slot, shadow_px, shadow_color);
+    /* Pass 2: Sparse overlay glyphs + raised drop shadows (dirty row bands only) */
+    if (ov_band_count > 0) {
+        draw_grid_slot(renderer, overlay_grid, slot, shadow_px, shadow_color, ov_bands, ov_band_count);
     }
 }
 
@@ -981,18 +1214,26 @@ void ascii_renderer_draw(AsciiRenderer *renderer, const AsciiGrid *grid,
         return;
     }
 
-    if (!pack_ascii_grid(renderer, grid, shadow_px,
-                         renderer->buf_fg, renderer->buf_bg, renderer->buf_meta)) {
+    AsciiRowBand bands[2];
+    const int band_count = pack_ascii_grid(renderer, grid, shadow_px,
+                                           renderer->buf_fg, renderer->buf_bg,
+                                           renderer->buf_meta, bands);
+    if (band_count <= 0) {
         return;
     }
 
     const int slot = renderer->tex_slot;
     renderer->tex_slot = (renderer->tex_slot + 1) % ASCII_RENDERER_TEX_SLOTS;
 
-    const Rectangle upload_rect = { 0.0f, 0.0f, (float)grid->cols, (float)grid->rows };
-    UpdateTextureRec(renderer->tex_fg[slot], upload_rect, renderer->buf_fg);
-    UpdateTextureRec(renderer->tex_bg[slot], upload_rect, renderer->buf_bg);
-    UpdateTextureRec(renderer->tex_meta[slot], upload_rect, renderer->buf_meta);
+    const int cols = grid->cols;
+    for (int b = 0; b < band_count; b++) {
+        const int bh = bands[b].r1 - bands[b].r0 + 1;
+        const size_t byte_off = (size_t)bands[b].r0 * (size_t)cols * 4u;
+        const Rectangle band_rect = { 0.0f, (float)bands[b].r0, (float)cols, (float)bh };
+        UpdateTextureRec(renderer->tex_fg[slot], band_rect, renderer->buf_fg + byte_off);
+        UpdateTextureRec(renderer->tex_bg[slot], band_rect, renderer->buf_bg + byte_off);
+        UpdateTextureRec(renderer->tex_meta[slot], band_rect, renderer->buf_meta + byte_off);
+    }
 
-    draw_grid_slot(renderer, grid, slot, shadow_px, shadow_color);
+    draw_grid_slot(renderer, grid, slot, shadow_px, shadow_color, bands, band_count);
 }

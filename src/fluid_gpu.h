@@ -44,10 +44,14 @@ typedef struct {
     SimGravityDir last_grav_dir;
     SimGravityMode last_grav_mode;
 
+    /* Static fullscreen-triangle VAO/VBO for zero-overhead direct FBO passes */
+    unsigned int fs_vao;
+    unsigned int fs_vbo;
+
     /* Compact CPU buoyancy probe cache (only refreshed when dynamic rigid letters exist) */
     uint8_t probe_rgba[FLUID_GPU_PROBE_W * FLUID_GPU_PROBE_H * 4];
     bool probe_valid;
-    int probe_countdown;
+    float probe_timer;
 #ifdef PLATFORM_WEB
     unsigned int pbo_ids[2];
     void *pbo_fences[2];
@@ -130,6 +134,9 @@ bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim, SimVizMode viz_
 
 /* Advances the GPU Ping-Pong FBO fluid solver (plus CPU rigid letters & solid upload when active) */
 void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *settings, float dt);
+
+/* Packs final RGBA8 fluid field for rendering & refreshes throttled buoyancy probe once per frame */
+void fluid_gpu_finish_frame(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *settings, float frame_dt);
 
 /* Repacks current GPU state into out_raw_rt (used when viz mode changes while paused) */
 void fluid_gpu_repack(FluidGpuSolver *gpu, SimVizMode viz_mode);

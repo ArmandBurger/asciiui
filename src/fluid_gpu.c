@@ -27,6 +27,16 @@
 static Shader load_gpu_frag_shader(const char *body_src, size_t body_len)
 {
 #ifdef PLATFORM_WEB
+    static const char k_vs[] =
+        "#version 300 es\n"
+        "layout(location = 0) in vec2 vertexPosition;\n"
+        "out vec2 fragTexCoord;\n"
+        "out vec4 fragColor;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(vertexPosition, 0.0, 1.0);\n"
+        "    fragTexCoord = vertexPosition * 0.5 + vec2(0.5);\n"
+        "    fragColor = vec4(1.0);\n"
+        "}\n";
     static const char k_header[] =
         "#version 300 es\n"
         "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
@@ -35,6 +45,16 @@ static Shader load_gpu_frag_shader(const char *body_src, size_t body_len)
         "precision mediump float;\n"
         "#endif\n";
 #else
+    static const char k_vs[] =
+        "#version 330\n"
+        "layout(location = 0) in vec2 vertexPosition;\n"
+        "out vec2 fragTexCoord;\n"
+        "out vec4 fragColor;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(vertexPosition, 0.0, 1.0);\n"
+        "    fragTexCoord = vertexPosition * 0.5 + vec2(0.5);\n"
+        "    fragColor = vec4(1.0);\n"
+        "}\n";
     static const char k_header[] = "#version 330\n";
 #endif
     const size_t hdr_len = sizeof(k_header) - 1;
@@ -42,7 +62,7 @@ static Shader load_gpu_frag_shader(const char *body_src, size_t body_len)
     if (!full_src) return (Shader){ 0 };
     memcpy(full_src, k_header, hdr_len);
     memcpy(full_src + hdr_len, body_src, body_len + 1);
-    Shader sh = LoadShaderFromMemory(NULL, full_src);
+    Shader sh = LoadShaderFromMemory(k_vs, full_src);
     free(full_src);
     return sh;
 }
@@ -165,26 +185,150 @@ static void upload_float_tex(Texture2D tex, int format, const float *rgba_floats
     }
 }
 
-static void draw_pass_tex(RenderTexture2D dst, Shader sh, Texture2D tex0,
-                          int loc1, Texture2D tex1,
-                          int loc2, Texture2D tex2,
-                          int loc3, Texture2D tex3)
-{
-    const float w = (float)dst.texture.width;
-    const float h = (float)dst.texture.height;
-    const Rectangle src_r = { 0.0f, 0.0f, (float)tex0.width, (float)tex0.height };
-    const Rectangle dst_r = { 0.0f, 0.0f, w, h };
+typedef struct {
+    unsigned int cur_shader;
+    unsigned int cur_fbo;
+    int cur_vp_w;
+    int cur_vp_h;
+    unsigned int cur_tex[4];
+} GpuPassCtx;
 
-    BeginTextureMode(dst);
+static void gpu_begin_passes(GpuPassCtx *ctx, const FluidGpuSolver *gpu)
+{
+    memset(ctx, 0, sizeof(*ctx));
+    rlDrawRenderBatchActive();
     rlDisableColorBlend();
-    BeginShaderMode(sh);
-    if (loc1 >= 0 && tex1.id != 0) SetShaderValueTexture(sh, loc1, tex1);
-    if (loc2 >= 0 && tex2.id != 0) SetShaderValueTexture(sh, loc2, tex2);
-    if (loc3 >= 0 && tex3.id != 0) SetShaderValueTexture(sh, loc3, tex3);
-    DrawTexturePro(tex0, src_r, dst_r, (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
-    EndShaderMode();
+    rlDisableDepthTest();
+    rlEnableVertexArray(gpu->fs_vao);
+}
+
+static void gpu_pass_shader(GpuPassCtx *ctx, unsigned int sh_id)
+{
+    if (ctx->cur_shader != sh_id) {
+        rlEnableShader(sh_id);
+        ctx->cur_shader = sh_id;
+    }
+}
+
+static void gpu_pass_draw(GpuPassCtx *ctx, RenderTexture2D dst,
+                          unsigned int t0, unsigned int t1,
+                          unsigned int t2, unsigned int t3)
+{
+    const unsigned int want[4] = { t0, t1, t2, t3 };
+    const unsigned int dst_tex = dst.texture.id;
+
+    /* Prevent WebGL2 FBO-sampler feedback loops by unbinding any slot holding dst_tex */
+    for (int u = 0; u < 4; u++) {
+        unsigned int tid = want[u];
+        if (tid == 0 && ctx->cur_tex[u] == dst_tex) {
+            rlActiveTextureSlot(u);
+            rlDisableTexture();
+            ctx->cur_tex[u] = 0;
+        } else if (tid != 0 && ctx->cur_tex[u] != tid) {
+            rlActiveTextureSlot(u);
+            rlEnableTexture(tid);
+            ctx->cur_tex[u] = tid;
+        }
+    }
+
+    if (ctx->cur_fbo != dst.id) {
+        rlEnableFramebuffer(dst.id);
+        ctx->cur_fbo = dst.id;
+    }
+    if (ctx->cur_vp_w != dst.texture.width || ctx->cur_vp_h != dst.texture.height) {
+        rlViewport(0, 0, dst.texture.width, dst.texture.height);
+        ctx->cur_vp_w = dst.texture.width;
+        ctx->cur_vp_h = dst.texture.height;
+    }
+
+    rlDrawVertexArray(0, 3);
+}
+
+static void gpu_end_passes(GpuPassCtx *ctx)
+{
+    for (int u = 3; u >= 0; u--) {
+        if (ctx->cur_tex[u] != 0) {
+            rlActiveTextureSlot(u);
+            rlDisableTexture();
+            ctx->cur_tex[u] = 0;
+        }
+    }
+    rlActiveTextureSlot(0);
+    rlDisableVertexArray();
+    rlDisableShader();
+    rlDisableFramebuffer();
+    rlViewport(0, 0, GetRenderWidth(), GetRenderHeight());
     rlEnableColorBlend();
-    EndTextureMode();
+}
+
+static inline void set_u_int(int loc, int v)
+{
+    if (loc >= 0) rlSetUniform(loc, &v, SHADER_UNIFORM_INT, 1);
+}
+
+static inline void set_u_float(int loc, float v)
+{
+    if (loc >= 0) rlSetUniform(loc, &v, SHADER_UNIFORM_FLOAT, 1);
+}
+
+static inline void set_u_vec2(int loc, const float v[2])
+{
+    if (loc >= 0) rlSetUniform(loc, v, SHADER_UNIFORM_VEC2, 1);
+}
+
+static inline void set_u_vec3(int loc, const float v[3])
+{
+    if (loc >= 0) rlSetUniform(loc, v, SHADER_UNIFORM_VEC3, 1);
+}
+
+static inline void set_u_vec4(int loc, const float v[4])
+{
+    if (loc >= 0) rlSetUniform(loc, v, SHADER_UNIFORM_VEC4, 1);
+}
+
+static inline void set_u_vec2_arr(int loc, const float *v, int count)
+{
+    if (loc >= 0 && count > 0) rlSetUniform(loc, v, SHADER_UNIFORM_VEC2, count);
+}
+
+static inline void set_u_vec4_arr(int loc, const float *v, int count)
+{
+    if (loc >= 0 && count > 0) rlSetUniform(loc, v, SHADER_UNIFORM_VEC4, count);
+}
+
+static void bind_static_sampler_units(Shader sh, int loc1, int loc2, int loc3)
+{
+    rlEnableShader(sh.id);
+    int u0 = 0, u1 = 1, u2 = 2, u3 = 3;
+    int loc0 = GetShaderLocation(sh, "texture0");
+    if (loc0 >= 0) rlSetUniform(loc0, &u0, SHADER_UNIFORM_INT, 1);
+    if (loc1 >= 0) rlSetUniform(loc1, &u1, SHADER_UNIFORM_INT, 1);
+    if (loc2 >= 0) rlSetUniform(loc2, &u2, SHADER_UNIFORM_INT, 1);
+    if (loc3 >= 0) rlSetUniform(loc3, &u3, SHADER_UNIFORM_INT, 1);
+    rlDisableShader();
+}
+
+static void sync_sim_size_uniforms(const FluidGpuSolver *gpu)
+{
+    const float sim_v[2] = { (float)gpu->nx, (float)gpu->ny };
+    const struct { unsigned int id; int loc; } k_list[] = {
+        { gpu->sh_inject.id,      gpu->loc_inject.sim_size      },
+        { gpu->sh_forces.id,      gpu->loc_forces.sim_size      },
+        { gpu->sh_extrap.id,      gpu->loc_extrap.sim_size      },
+        { gpu->sh_advect_vel.id,  gpu->loc_advect_vel.sim_size  },
+        { gpu->sh_advect_dens.id, gpu->loc_advect_dens.sim_size },
+        { gpu->sh_sharpen.id,     gpu->loc_sharpen.sim_size     },
+        { gpu->sh_div.id,         gpu->loc_div.sim_size         },
+        { gpu->sh_project.id,     gpu->loc_project.sim_size     },
+        { gpu->sh_pack.id,        gpu->loc_pack.sim_size        },
+    };
+    for (size_t i = 0; i < sizeof(k_list) / sizeof(k_list[0]); i++) {
+        if (k_list[i].id != 0 && k_list[i].loc >= 0) {
+            rlEnableShader(k_list[i].id);
+            rlSetUniform(k_list[i].loc, sim_v, SHADER_UNIFORM_VEC2, 1);
+        }
+    }
+    rlDisableShader();
 }
 
 static void unload_grid_resources(FluidGpuSolver *gpu)
@@ -283,6 +427,7 @@ static bool ensure_grid_resources(FluidGpuSolver *gpu, int nx, int ny)
     gpu->vel_slot = 0;
     gpu->dens_slot = 0;
     gpu->warmup_frames = 3;
+    sync_sim_size_uniforms(gpu);
     return true;
 }
 
@@ -479,6 +624,21 @@ bool fluid_gpu_init(FluidGpuSolver *gpu)
         return false;
     }
 
+    /* Static fullscreen-triangle VAO/VBO (24 bytes) for direct zero-overhead FBO passes */
+    static const float k_fs_tri[6] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+    gpu->fs_vao = rlLoadVertexArray();
+    if (gpu->fs_vao != 0) {
+        rlEnableVertexArray(gpu->fs_vao);
+        gpu->fs_vbo = rlLoadVertexBuffer(k_fs_tri, (int)sizeof(k_fs_tri), false);
+        rlSetVertexAttribute(0, 2, RL_FLOAT, false, 0, 0);
+        rlEnableVertexAttribute(0);
+        rlDisableVertexArray();
+    }
+    if (gpu->fs_vao == 0 || gpu->fs_vbo == 0) {
+        fluid_gpu_free(gpu);
+        return false;
+    }
+
 #ifdef PLATFORM_WEB
     glGenBuffers(2, gpu->pbo_ids);
     const size_t nbytes = (size_t)FLUID_GPU_PROBE_W * (size_t)FLUID_GPU_PROBE_H * 4u;
@@ -576,6 +736,20 @@ bool fluid_gpu_init(FluidGpuSolver *gpu)
     gpu->loc_pack.viz_mode    = GetShaderLocation(gpu->sh_pack, "u_viz_mode");
     gpu->loc_pack.speed_scale = GetShaderLocation(gpu->sh_pack, "u_speed_scale");
 
+    /* Bind fixed texture unit indices ONCE per shader (eliminates per-pass glUniform1i) */
+    bind_static_sampler_units(gpu->sh_inject,      gpu->loc_inject.tex_solid, -1, -1);
+    bind_static_sampler_units(gpu->sh_forces,      gpu->loc_forces.tex_dens, gpu->loc_forces.tex_solid, -1);
+    bind_static_sampler_units(gpu->sh_extrap,      gpu->loc_extrap.tex_dens, gpu->loc_extrap.tex_solid, -1);
+    bind_static_sampler_units(gpu->sh_advect_vel,  gpu->loc_advect_vel.tex_dens, gpu->loc_advect_vel.tex_solid, -1);
+    bind_static_sampler_units(gpu->sh_advect_dens, gpu->loc_advect_dens.tex_vel, gpu->loc_advect_dens.tex_solid, -1);
+    bind_static_sampler_units(gpu->sh_sharpen,     gpu->loc_sharpen.tex_solid, -1, -1);
+    bind_static_sampler_units(gpu->sh_div,         gpu->loc_div.tex_dens, gpu->loc_div.tex_solid, -1);
+    bind_static_sampler_units(gpu->sh_mg_smooth,   gpu->loc_mg_smooth.tex_rhs, -1, -1);
+    bind_static_sampler_units(gpu->sh_mg_restrict, gpu->loc_mg_restrict.tex_rhs, -1, -1);
+    bind_static_sampler_units(gpu->sh_mg_prolong,  gpu->loc_mg_prolong.tex_coarse, gpu->loc_mg_prolong.tex_rhs, -1);
+    bind_static_sampler_units(gpu->sh_project,     gpu->loc_project.tex_press, gpu->loc_project.tex_dens, gpu->loc_project.tex_solid);
+    bind_static_sampler_units(gpu->sh_pack,        gpu->loc_pack.tex_vel, gpu->loc_pack.tex_press, -1);
+
     gpu->ready = true;
     return true;
 }
@@ -586,6 +760,8 @@ void fluid_gpu_free(FluidGpuSolver *gpu)
 
     unload_grid_resources(gpu);
     destroy_custom_rt(&gpu->probe_rt);
+    if (gpu->fs_vao != 0) rlUnloadVertexArray(gpu->fs_vao);
+    if (gpu->fs_vbo != 0) rlUnloadVertexBuffer(gpu->fs_vbo);
 
 #ifdef PLATFORM_WEB
     for (int i = 0; i < 2; i++) {
@@ -616,21 +792,28 @@ void fluid_gpu_free(FluidGpuSolver *gpu)
     memset(gpu, 0, sizeof(*gpu));
 }
 
-static void pack_output_field(FluidGpuSolver *gpu, int viz_mode)
+static void pack_output_field_ctx(GpuPassCtx *ctx, FluidGpuSolver *gpu, int viz_mode)
 {
-    const float sim_v[2] = { (float)gpu->nx, (float)gpu->ny };
     const float char_dim = fmaxf((float)gpu->nx, (float)gpu->ny);
     const float speed_scale = 1.0f / fmaxf(14.0f, char_dim * 0.26f);
 
-    SetShaderValue(gpu->sh_pack, gpu->loc_pack.sim_size, sim_v, SHADER_UNIFORM_VEC2);
-    SetShaderValue(gpu->sh_pack, gpu->loc_pack.viz_mode, &viz_mode, SHADER_UNIFORM_INT);
-    SetShaderValue(gpu->sh_pack, gpu->loc_pack.speed_scale, &speed_scale, SHADER_UNIFORM_FLOAT);
+    gpu_pass_shader(ctx, gpu->sh_pack.id);
+    set_u_int(gpu->loc_pack.viz_mode, viz_mode);
+    set_u_float(gpu->loc_pack.speed_scale, speed_scale);
 
-    draw_pass_tex(gpu->out_raw_rt, gpu->sh_pack,
-                  gpu->dens_rt[gpu->dens_slot].texture,
-                  gpu->loc_pack.tex_vel, gpu->vel_rt[gpu->vel_slot].texture,
-                  gpu->loc_pack.tex_press, gpu->mg_p_rt[0][gpu->mg_p_slot[0]].texture,
-                  -1, (Texture2D){ 0 });
+    gpu_pass_draw(ctx, gpu->out_raw_rt,
+                  gpu->dens_rt[gpu->dens_slot].texture.id,
+                  gpu->vel_rt[gpu->vel_slot].texture.id,
+                  gpu->mg_p_rt[0][gpu->mg_p_slot[0]].texture.id,
+                  0);
+}
+
+static void pack_output_field(FluidGpuSolver *gpu, int viz_mode)
+{
+    GpuPassCtx ctx;
+    gpu_begin_passes(&ctx, gpu);
+    pack_output_field_ctx(&ctx, gpu, viz_mode);
+    gpu_end_passes(&ctx);
 }
 
 bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim, SimVizMode viz_mode)
@@ -698,7 +881,7 @@ bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim, SimVizMode viz_
     gpu->warmup_frames = 3;
     gpu->synced = true;
     gpu->probe_valid = false;
-    gpu->probe_countdown = 0;
+    gpu->probe_timer = 0.0f;
 
     /* Always probe velocity/density (mode 0) first so dynamic rigid letters get true
      * hydrodynamic drag even when the display visualizer is VORTICITY / PRESS (mode 2). */
@@ -712,13 +895,16 @@ bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim, SimVizMode viz_
     return true;
 }
 
-static void run_mg_smooth(FluidGpuSolver *gpu, int level, int iters, float omega,
-                          int lcp, bool zero_init)
+static void run_mg_smooth(GpuPassCtx *ctx, FluidGpuSolver *gpu, int level, int iters,
+                          float omega, int lcp, bool zero_init)
 {
     const float sz[2] = { (float)gpu->mg_w[level], (float)gpu->mg_h[level] };
-    SetShaderValue(gpu->sh_mg_smooth, gpu->loc_mg_smooth.level_size, sz, SHADER_UNIFORM_VEC2);
-    SetShaderValue(gpu->sh_mg_smooth, gpu->loc_mg_smooth.omega, &omega, SHADER_UNIFORM_FLOAT);
+    gpu_pass_shader(ctx, gpu->sh_mg_smooth.id);
+    set_u_vec2(gpu->loc_mg_smooth.level_size, sz);
+    set_u_float(gpu->loc_mg_smooth.omega, omega);
 
+    int last_mode = -1;
+    const unsigned int rhs_tex = gpu->mg_rhs_rt[level].texture.id;
     for (int it = 0; it < iters; it++) {
         int mode = 0;
         if (zero_init && it == 0) {
@@ -726,18 +912,20 @@ static void run_mg_smooth(FluidGpuSolver *gpu, int level, int iters, float omega
         } else if (lcp != 0 && it == iters - 1) {
             mode = 1;
         }
-        SetShaderValue(gpu->sh_mg_smooth, gpu->loc_mg_smooth.lcp, &mode, SHADER_UNIFORM_INT);
+        if (mode != last_mode) {
+            set_u_int(gpu->loc_mg_smooth.lcp, mode);
+            last_mode = mode;
+        }
         const int src = gpu->mg_p_slot[level];
         const int dst = 1 - src;
-        draw_pass_tex(gpu->mg_p_rt[level][dst], gpu->sh_mg_smooth,
-                      gpu->mg_p_rt[level][src].texture,
-                      gpu->loc_mg_smooth.tex_rhs, gpu->mg_rhs_rt[level].texture,
-                      -1, (Texture2D){ 0 }, -1, (Texture2D){ 0 });
+        gpu_pass_draw(ctx, gpu->mg_p_rt[level][dst],
+                      gpu->mg_p_rt[level][src].texture.id,
+                      rhs_tex, 0, 0);
         gpu->mg_p_slot[level] = dst;
     }
 }
 
-static void run_mg_vcycle(FluidGpuSolver *gpu, bool warmup)
+static void run_mg_vcycle(GpuPassCtx *ctx, FluidGpuSolver *gpu, bool warmup)
 {
     const int n_lvls = gpu->mg_levels;
     if (n_lvls <= 0) return;
@@ -746,39 +934,39 @@ static void run_mg_vcycle(FluidGpuSolver *gpu, bool warmup)
 
     /* Downward leg: pre-smooth & restrict residual to coarser levels (zero_init skips clear passes!) */
     for (int l = 0; l < n_lvls - 1; l++) {
-        run_mg_smooth(gpu, l, pre_iters, 0.80f, 0, l > 0);
+        run_mg_smooth(ctx, gpu, l, pre_iters, 0.80f, 0, l > 0);
 
         const float f_sz[2] = { (float)gpu->mg_w[l], (float)gpu->mg_h[l] };
         const float c_sz[2] = { (float)gpu->mg_w[l + 1], (float)gpu->mg_h[l + 1] };
-        SetShaderValue(gpu->sh_mg_restrict, gpu->loc_mg_restrict.fine_size, f_sz, SHADER_UNIFORM_VEC2);
-        SetShaderValue(gpu->sh_mg_restrict, gpu->loc_mg_restrict.coarse_size, c_sz, SHADER_UNIFORM_VEC2);
+        gpu_pass_shader(ctx, gpu->sh_mg_restrict.id);
+        set_u_vec2(gpu->loc_mg_restrict.fine_size, f_sz);
+        set_u_vec2(gpu->loc_mg_restrict.coarse_size, c_sz);
 
-        draw_pass_tex(gpu->mg_rhs_rt[l + 1], gpu->sh_mg_restrict,
-                      gpu->mg_p_rt[l][gpu->mg_p_slot[l]].texture,
-                      gpu->loc_mg_restrict.tex_rhs, gpu->mg_rhs_rt[l].texture,
-                      -1, (Texture2D){ 0 }, -1, (Texture2D){ 0 });
+        gpu_pass_draw(ctx, gpu->mg_rhs_rt[l + 1],
+                      gpu->mg_p_rt[l][gpu->mg_p_slot[l]].texture.id,
+                      gpu->mg_rhs_rt[l].texture.id, 0, 0);
     }
 
     /* Coarsest level solve (first sweep uses zero_init, no separate clear FBO pass) */
-    run_mg_smooth(gpu, n_lvls - 1, warmup ? 8 : 5, 0.85f, 0, true);
+    run_mg_smooth(ctx, gpu, n_lvls - 1, warmup ? 8 : 5, 0.85f, 0, true);
 
     /* Upward leg: prolong coarse correction & post-smooth (2 sweeps on finest L0, 1 on coarse) */
     for (int l = n_lvls - 2; l >= 0; l--) {
         const float f_sz[2] = { (float)gpu->mg_w[l], (float)gpu->mg_h[l] };
         const float c_sz[2] = { (float)gpu->mg_w[l + 1], (float)gpu->mg_h[l + 1] };
-        SetShaderValue(gpu->sh_mg_prolong, gpu->loc_mg_prolong.fine_size, f_sz, SHADER_UNIFORM_VEC2);
-        SetShaderValue(gpu->sh_mg_prolong, gpu->loc_mg_prolong.coarse_size, c_sz, SHADER_UNIFORM_VEC2);
+        gpu_pass_shader(ctx, gpu->sh_mg_prolong.id);
+        set_u_vec2(gpu->loc_mg_prolong.fine_size, f_sz);
+        set_u_vec2(gpu->loc_mg_prolong.coarse_size, c_sz);
 
         const int src = gpu->mg_p_slot[l];
         const int dst = 1 - src;
-        draw_pass_tex(gpu->mg_p_rt[l][dst], gpu->sh_mg_prolong,
-                      gpu->mg_p_rt[l][src].texture,
-                      gpu->loc_mg_prolong.tex_coarse, gpu->mg_p_rt[l + 1][gpu->mg_p_slot[l + 1]].texture,
-                      gpu->loc_mg_prolong.tex_rhs, gpu->mg_rhs_rt[l].texture,
-                      -1, (Texture2D){ 0 });
+        gpu_pass_draw(ctx, gpu->mg_p_rt[l][dst],
+                      gpu->mg_p_rt[l][src].texture.id,
+                      gpu->mg_p_rt[l + 1][gpu->mg_p_slot[l + 1]].texture.id,
+                      gpu->mg_rhs_rt[l].texture.id, 0);
         gpu->mg_p_slot[l] = dst;
 
-        run_mg_smooth(gpu, l, (l == 0 || warmup) ? 2 : 1, 0.80f, 0, false);
+        run_mg_smooth(ctx, gpu, l, (l == 0 || warmup) ? 2 : 1, 0.80f, (l == 0) ? 1 : 0, false);
     }
 }
 
@@ -796,7 +984,6 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
 
     const int nx = gpu->nx;
     const int ny = gpu->ny;
-    const float sim_v[2] = { (float)nx, (float)ny };
     const float char_dim = fmaxf((float)nx, (float)ny);
     const float res_scale = char_dim / 192.0f;
     const float max_speed = char_dim * 1.45f;
@@ -854,8 +1041,6 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
     /* Collect active preset + user emitters & drains into compact uniform arrays */
     float emit_pos_rate[6 * 4];
     float emit_vel[6 * 2];
-    memset(emit_pos_rate, 0, sizeof(emit_pos_rate));
-    memset(emit_vel, 0, sizeof(emit_vel));
     int num_emitters = 0;
 
     if (settings->sim_spigot_flow > 0) {
@@ -906,8 +1091,6 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
 
     float drains_dens[4 * 4];
     float drains_vel[4 * 4];
-    memset(drains_dens, 0, sizeof(drains_dens));
-    memset(drains_vel, 0, sizeof(drains_vel));
     int num_drains = 0;
     for (int d = 0; d < FLUID_MAX_FLOW_DRAINS && num_drains < 4; d++) {
         const FluidFlowNode *dr = &sim->drains[d];
@@ -932,8 +1115,6 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
     const int num_stirs = (sim->gpu_stir_count > 4) ? 4 : sim->gpu_stir_count;
     float stir_pos[4 * 4];
     float stir_vel[4 * 4];
-    memset(stir_pos, 0, sizeof(stir_pos));
-    memset(stir_vel, 0, sizeof(stir_vel));
     for (int st = 0; st < num_stirs; st++) {
         stir_pos[st * 4 + 0] = sim->gpu_stir_seg[st * 4 + 0];
         stir_pos[st * 4 + 1] = sim->gpu_stir_seg[st * 4 + 1];
@@ -945,24 +1126,27 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
         stir_vel[st * 4 + 3] = sim->gpu_stir_vel[st * 4 + 3];
     }
 
-    /* 1. Inject emitters, pour brush, drains, and solid exclusion into dens_rt */
-    {
-        const int gdir = (int)settings->sim_gravity_dir;
-        SetShaderValue(gpu->sh_inject, gpu->loc_inject.sim_size, sim_v, SHADER_UNIFORM_VEC2);
-        SetShaderValue(gpu->sh_inject, gpu->loc_inject.dt, &dt, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_inject, gpu->loc_inject.grav_dir, &gdir, SHADER_UNIFORM_INT);
-        SetShaderValue(gpu->sh_inject, gpu->loc_inject.num_emitters, &num_emitters, SHADER_UNIFORM_INT);
-        SetShaderValueV(gpu->sh_inject, gpu->loc_inject.emitters, emit_pos_rate, SHADER_UNIFORM_VEC4, 6);
-        SetShaderValue(gpu->sh_inject, gpu->loc_inject.num_drains, &num_drains, SHADER_UNIFORM_INT);
-        SetShaderValueV(gpu->sh_inject, gpu->loc_inject.drains, drains_dens, SHADER_UNIFORM_VEC4, 4);
-        SetShaderValue(gpu->sh_inject, gpu->loc_inject.pour, pour_pos, SHADER_UNIFORM_VEC4);
+    const unsigned int solid_id = gpu->solid_tex.id;
+
+    GpuPassCtx ctx;
+    gpu_begin_passes(&ctx, gpu);
+
+    /* 1. Inject emitters, pour brush, drains, and solid exclusion into dens_rt
+     *    (skipped completely when no emitters/drains/pour and solid geometry did not move). */
+    if (num_emitters > 0 || num_drains > 0 || sim->gpu_pour_pending || solid_changed) {
+        gpu_pass_shader(&ctx, gpu->sh_inject.id);
+        set_u_float(gpu->loc_inject.dt, dt);
+        set_u_int(gpu->loc_inject.grav_dir, (int)settings->sim_gravity_dir);
+        set_u_int(gpu->loc_inject.num_emitters, num_emitters);
+        set_u_vec4_arr(gpu->loc_inject.emitters, emit_pos_rate, num_emitters);
+        set_u_int(gpu->loc_inject.num_drains, num_drains);
+        set_u_vec4_arr(gpu->loc_inject.drains, drains_dens, num_drains);
+        set_u_vec4(gpu->loc_inject.pour, pour_pos);
 
         const int src = gpu->dens_slot;
         const int dst = 1 - src;
-        draw_pass_tex(gpu->dens_rt[dst], gpu->sh_inject,
-                      gpu->dens_rt[src].texture,
-                      gpu->loc_inject.tex_solid, gpu->solid_tex,
-                      -1, (Texture2D){ 0 }, -1, (Texture2D){ 0 });
+        gpu_pass_draw(&ctx, gpu->dens_rt[dst],
+                      gpu->dens_rt[src].texture.id, solid_id, 0, 0);
         gpu->dens_slot = dst;
     }
 
@@ -972,31 +1156,30 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
         const float gpoint_v[3] = { gfield.point_x, gfield.point_y, gfield.is_point ? 1.0f : 0.0f };
         const float visc_damp = fmaxf(0.5f, expf(-((float)settings->sim_viscosity * 0.045f) * dt));
 
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.sim_size, sim_v, SHADER_UNIFORM_VEC2);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.dt, &dt, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.gravity, grav_v, SHADER_UNIFORM_VEC4);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.grav_point, gpoint_v, SHADER_UNIFORM_VEC3);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.visc_damp, &visc_damp, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.max_speed, &max_speed, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.solid_vel_scale, &max_solid_v, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.num_stirs, &num_stirs, SHADER_UNIFORM_INT);
-        SetShaderValueV(gpu->sh_forces, gpu->loc_forces.stir_pos, stir_pos, SHADER_UNIFORM_VEC4, 4);
-        SetShaderValueV(gpu->sh_forces, gpu->loc_forces.stir_vel, stir_vel, SHADER_UNIFORM_VEC4, 4);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.pour_pos, pour_pos, SHADER_UNIFORM_VEC4);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.pour_vel, pour_vel, SHADER_UNIFORM_VEC2);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.num_emitters, &num_emitters, SHADER_UNIFORM_INT);
-        SetShaderValueV(gpu->sh_forces, gpu->loc_forces.emit_pos, emit_pos_rate, SHADER_UNIFORM_VEC4, 6);
-        SetShaderValueV(gpu->sh_forces, gpu->loc_forces.emit_vel, emit_vel, SHADER_UNIFORM_VEC2, 6);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.num_drains, &num_drains, SHADER_UNIFORM_INT);
-        SetShaderValueV(gpu->sh_forces, gpu->loc_forces.drains, drains_vel, SHADER_UNIFORM_VEC4, 4);
+        gpu_pass_shader(&ctx, gpu->sh_forces.id);
+        set_u_float(gpu->loc_forces.dt, dt);
+        set_u_vec4(gpu->loc_forces.gravity, grav_v);
+        set_u_vec3(gpu->loc_forces.grav_point, gpoint_v);
+        set_u_float(gpu->loc_forces.visc_damp, visc_damp);
+        set_u_float(gpu->loc_forces.max_speed, max_speed);
+        set_u_float(gpu->loc_forces.solid_vel_scale, max_solid_v);
+        set_u_int(gpu->loc_forces.num_stirs, num_stirs);
+        set_u_vec4_arr(gpu->loc_forces.stir_pos, stir_pos, num_stirs);
+        set_u_vec4_arr(gpu->loc_forces.stir_vel, stir_vel, num_stirs);
+        set_u_vec4(gpu->loc_forces.pour_pos, pour_pos);
+        if (sim->gpu_pour_pending) set_u_vec2(gpu->loc_forces.pour_vel, pour_vel);
+        set_u_int(gpu->loc_forces.num_emitters, num_emitters);
+        set_u_vec4_arr(gpu->loc_forces.emit_pos, emit_pos_rate, num_emitters);
+        set_u_vec2_arr(gpu->loc_forces.emit_vel, emit_vel, num_emitters);
+        set_u_int(gpu->loc_forces.num_drains, num_drains);
+        set_u_vec4_arr(gpu->loc_forces.drains, drains_vel, num_drains);
 
         const int src = gpu->vel_slot;
         const int dst = 1 - src;
-        draw_pass_tex(gpu->vel_rt[dst], gpu->sh_forces,
-                      gpu->vel_rt[src].texture,
-                      gpu->loc_forces.tex_dens, gpu->dens_rt[gpu->dens_slot].texture,
-                      gpu->loc_forces.tex_solid, gpu->solid_tex,
-                      -1, (Texture2D){ 0 });
+        gpu_pass_draw(&ctx, gpu->vel_rt[dst],
+                      gpu->vel_rt[src].texture.id,
+                      gpu->dens_rt[gpu->dens_slot].texture.id,
+                      solid_id, 0);
         gpu->vel_slot = dst;
     }
 
@@ -1004,15 +1187,14 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
 
     /* 3. Compute staggered MAC divergence + volume-preservation RHS into mg_rhs_rt[0] */
     {
-        SetShaderValue(gpu->sh_div, gpu->loc_div.sim_size, sim_v, SHADER_UNIFORM_VEC2);
-        SetShaderValue(gpu->sh_div, gpu->loc_div.dt, &dt, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_div, gpu->loc_div.solid_vel_scale, &max_solid_v, SHADER_UNIFORM_FLOAT);
+        gpu_pass_shader(&ctx, gpu->sh_div.id);
+        set_u_float(gpu->loc_div.dt, dt);
+        set_u_float(gpu->loc_div.solid_vel_scale, max_solid_v);
 
-        draw_pass_tex(gpu->mg_rhs_rt[0], gpu->sh_div,
-                      gpu->vel_rt[gpu->vel_slot].texture,
-                      gpu->loc_div.tex_dens, gpu->dens_rt[gpu->dens_slot].texture,
-                      gpu->loc_div.tex_solid, gpu->solid_tex,
-                      -1, (Texture2D){ 0 });
+        gpu_pass_draw(&ctx, gpu->mg_rhs_rt[0],
+                      gpu->vel_rt[gpu->vel_slot].texture.id,
+                      gpu->dens_rt[gpu->dens_slot].texture.id,
+                      solid_id, 0);
     }
 
     /* 4. GPU Geometric Multigrid V-Cycle Pressure Solve (warm-started) */
@@ -1020,37 +1202,35 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
     const int n_vcycles = is_warmup ? 2 : 1;
     if (gpu->warmup_frames > 0) gpu->warmup_frames--;
     for (int vc = 0; vc < n_vcycles; vc++) {
-        run_mg_vcycle(gpu, is_warmup);
+        run_mg_vcycle(&ctx, gpu, is_warmup);
     }
 
     /* 5. Staggered MAC pressure projection + vorticity */
     {
-        SetShaderValue(gpu->sh_project, gpu->loc_project.sim_size, sim_v, SHADER_UNIFORM_VEC2);
-        SetShaderValue(gpu->sh_project, gpu->loc_project.max_speed, &max_speed, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_project, gpu->loc_project.solid_vel_scale, &max_solid_v, SHADER_UNIFORM_FLOAT);
+        gpu_pass_shader(&ctx, gpu->sh_project.id);
+        set_u_float(gpu->loc_project.max_speed, max_speed);
+        set_u_float(gpu->loc_project.solid_vel_scale, max_solid_v);
 
         const int src = gpu->vel_slot;
         const int dst = 1 - src;
-        draw_pass_tex(gpu->vel_rt[dst], gpu->sh_project,
-                      gpu->vel_rt[src].texture,
-                      gpu->loc_project.tex_press, gpu->mg_p_rt[0][gpu->mg_p_slot[0]].texture,
-                      gpu->loc_project.tex_dens, gpu->dens_rt[gpu->dens_slot].texture,
-                      gpu->loc_project.tex_solid, gpu->solid_tex);
+        gpu_pass_draw(&ctx, gpu->vel_rt[dst],
+                      gpu->vel_rt[src].texture.id,
+                      gpu->mg_p_rt[0][gpu->mg_p_slot[0]].texture.id,
+                      gpu->dens_rt[gpu->dens_slot].texture.id,
+                      solid_id);
         gpu->vel_slot = dst;
     }
 
     /* 6. 2-pass velocity extrapolation into air so RK2 vel advection stays sharp at free surfaces */
     {
-        SetShaderValue(gpu->sh_extrap, gpu->loc_extrap.sim_size, sim_v, SHADER_UNIFORM_VEC2);
+        gpu_pass_shader(&ctx, gpu->sh_extrap.id);
+        const unsigned int dens_id = gpu->dens_rt[gpu->dens_slot].texture.id;
         for (int pass = 0; pass < 2; pass++) {
-            SetShaderValue(gpu->sh_extrap, gpu->loc_extrap.pass, &pass, SHADER_UNIFORM_INT);
+            set_u_int(gpu->loc_extrap.pass, pass);
             const int src = gpu->vel_slot;
             const int dst = 1 - src;
-            draw_pass_tex(gpu->vel_rt[dst], gpu->sh_extrap,
-                          gpu->vel_rt[src].texture,
-                          gpu->loc_extrap.tex_dens, gpu->dens_rt[gpu->dens_slot].texture,
-                          gpu->loc_extrap.tex_solid, gpu->solid_tex,
-                          -1, (Texture2D){ 0 });
+            gpu_pass_draw(&ctx, gpu->vel_rt[dst],
+                          gpu->vel_rt[src].texture.id, dens_id, solid_id, 0);
             gpu->vel_slot = dst;
         }
     }
@@ -1059,35 +1239,30 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
     {
         const int substeps = (dt > 0.006f) ? 2 : 1;
         const float sub_dt = dt / (float)substeps;
-        SetShaderValue(gpu->sh_advect_dens, gpu->loc_advect_dens.sim_size, sim_v, SHADER_UNIFORM_VEC2);
-        SetShaderValue(gpu->sh_advect_dens, gpu->loc_advect_dens.dt, &sub_dt, SHADER_UNIFORM_FLOAT);
+        gpu_pass_shader(&ctx, gpu->sh_advect_dens.id);
+        set_u_float(gpu->loc_advect_dens.dt, sub_dt);
 
+        const unsigned int vel_id = gpu->vel_rt[gpu->vel_slot].texture.id;
         const int first_axis = gpu->frame_index & 1;
         for (int s = 0; s < substeps; s++) {
             const int a0 = (s == 0) ? first_axis : (1 - first_axis);
             const int a1 = 1 - a0;
 
-            SetShaderValue(gpu->sh_advect_dens, gpu->loc_advect_dens.axis, &a0, SHADER_UNIFORM_INT);
+            set_u_int(gpu->loc_advect_dens.axis, a0);
             {
                 const int src = gpu->dens_slot;
                 const int dst = 1 - src;
-                draw_pass_tex(gpu->dens_rt[dst], gpu->sh_advect_dens,
-                              gpu->dens_rt[src].texture,
-                              gpu->loc_advect_dens.tex_vel, gpu->vel_rt[gpu->vel_slot].texture,
-                              gpu->loc_advect_dens.tex_solid, gpu->solid_tex,
-                              -1, (Texture2D){ 0 });
+                gpu_pass_draw(&ctx, gpu->dens_rt[dst],
+                              gpu->dens_rt[src].texture.id, vel_id, solid_id, 0);
                 gpu->dens_slot = dst;
             }
 
-            SetShaderValue(gpu->sh_advect_dens, gpu->loc_advect_dens.axis, &a1, SHADER_UNIFORM_INT);
+            set_u_int(gpu->loc_advect_dens.axis, a1);
             {
                 const int src = gpu->dens_slot;
                 const int dst = 1 - src;
-                draw_pass_tex(gpu->dens_rt[dst], gpu->sh_advect_dens,
-                              gpu->dens_rt[src].texture,
-                              gpu->loc_advect_dens.tex_vel, gpu->vel_rt[gpu->vel_slot].texture,
-                              gpu->loc_advect_dens.tex_solid, gpu->solid_tex,
-                              -1, (Texture2D){ 0 });
+                gpu_pass_draw(&ctx, gpu->dens_rt[dst],
+                              gpu->dens_rt[src].texture.id, vel_id, solid_id, 0);
                 gpu->dens_slot = dst;
             }
         }
@@ -1095,64 +1270,71 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
 
     /* 8. Conservative Olsson-Kreiss interface sharpening (keeps crisp liquid surface, zero mass loss) */
     {
-        const float gamma = 0.14f;
-        const float eps = 0.34f;
-        SetShaderValue(gpu->sh_sharpen, gpu->loc_sharpen.sim_size, sim_v, SHADER_UNIFORM_VEC2);
-        SetShaderValue(gpu->sh_sharpen, gpu->loc_sharpen.gamma, &gamma, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_sharpen, gpu->loc_sharpen.eps, &eps, SHADER_UNIFORM_FLOAT);
+        gpu_pass_shader(&ctx, gpu->sh_sharpen.id);
+        set_u_float(gpu->loc_sharpen.gamma, 0.14f);
+        set_u_float(gpu->loc_sharpen.eps, 0.34f);
 
         const int src = gpu->dens_slot;
         const int dst = 1 - src;
-        draw_pass_tex(gpu->dens_rt[dst], gpu->sh_sharpen,
-                      gpu->dens_rt[src].texture,
-                      gpu->loc_sharpen.tex_solid, gpu->solid_tex,
-                      -1, (Texture2D){ 0 }, -1, (Texture2D){ 0 });
+        gpu_pass_draw(&ctx, gpu->dens_rt[dst],
+                      gpu->dens_rt[src].texture.id, solid_id, 0, 0);
         gpu->dens_slot = dst;
     }
 
     /* 9. Staggered MAC RK2 Semi-Lagrangian velocity + foam advection */
     {
-        SetShaderValue(gpu->sh_advect_vel, gpu->loc_advect_vel.sim_size, sim_v, SHADER_UNIFORM_VEC2);
-        SetShaderValue(gpu->sh_advect_vel, gpu->loc_advect_vel.dt, &dt, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_advect_vel, gpu->loc_advect_vel.max_speed, &max_speed, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_advect_vel, gpu->loc_advect_vel.solid_vel_scale, &max_solid_v, SHADER_UNIFORM_FLOAT);
+        gpu_pass_shader(&ctx, gpu->sh_advect_vel.id);
+        set_u_float(gpu->loc_advect_vel.dt, dt);
+        set_u_float(gpu->loc_advect_vel.max_speed, max_speed);
+        set_u_float(gpu->loc_advect_vel.solid_vel_scale, max_solid_v);
 
         const int src = gpu->vel_slot;
         const int dst = 1 - src;
-        draw_pass_tex(gpu->vel_rt[dst], gpu->sh_advect_vel,
-                      gpu->vel_rt[src].texture,
-                      gpu->loc_advect_vel.tex_dens, gpu->dens_rt[gpu->dens_slot].texture,
-                      gpu->loc_advect_vel.tex_solid, gpu->solid_tex,
-                      -1, (Texture2D){ 0 });
+        gpu_pass_draw(&ctx, gpu->vel_rt[dst],
+                      gpu->vel_rt[src].texture.id,
+                      gpu->dens_rt[gpu->dens_slot].texture.id,
+                      solid_id, 0);
         gpu->vel_slot = dst;
     }
 
-    /* 10. Pack GPU output RGBA8 texture directly for fluid_ema.frag & fluid_draw.frag.
-     * Throttled tiny 48x24 buoyancy probe ONLY when dynamic rigid letters exist; when in
-     * VORTICITY / PRESS mode, pack mode 0 briefly for the probe so letters read true velocity. */
-    const bool has_dyn = (sim->letters.count > 0 && rigid_world_has_dynamic(&sim->letters));
-    const bool do_probe = has_dyn && (gpu->probe_countdown <= 0);
-    if (do_probe && settings->sim_viz == SIM_VIZ_VORTICITY_PRESS) {
-        pack_output_field(gpu, 0);
-        refresh_buoyancy_probe(gpu, false);
-        gpu->probe_countdown = 3;
-        pack_output_field(gpu, (int)settings->sim_viz);
-    } else {
-        pack_output_field(gpu, (int)settings->sim_viz);
-        if (has_dyn) {
-            if (do_probe) {
-                refresh_buoyancy_probe(gpu, false);
-                gpu->probe_countdown = 3; /* Every 4th frame (~60Hz at 240fps), async PBO on WebGL2 */
-            } else {
-                gpu->probe_countdown--;
-            }
-        }
-    }
+    gpu_end_passes(&ctx);
 
     gpu->frame_index++;
     gpu->last_step_ms = (GetTime() - t0) * 1000.0;
     sim->last_step_ms = gpu->last_step_ms;
     sim->last_pcg_iters = n_vcycles;
+}
+
+void fluid_gpu_finish_frame(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *settings, float frame_dt)
+{
+    if (!gpu || !gpu->ready || !gpu->synced || !sim || !settings) return;
+
+    const double t0 = GetTime();
+    const bool has_dyn = (sim->letters.count > 0 && rigid_world_has_dynamic(&sim->letters));
+    bool do_probe = false;
+    if (has_dyn) {
+        gpu->probe_timer -= (frame_dt > 0.0f) ? frame_dt : (1.0f / 60.0f);
+        if (gpu->probe_timer <= 0.0f || !gpu->probe_valid) {
+            do_probe = true;
+            /* Refresh buoyancy probe at ~40Hz (~25ms) so 280Hz desktop doesn't stall every 4th frame */
+            gpu->probe_timer = 0.025f;
+        }
+    }
+
+    if (do_probe && settings->sim_viz == SIM_VIZ_VORTICITY_PRESS) {
+        pack_output_field(gpu, 0);
+        refresh_buoyancy_probe(gpu, false);
+        pack_output_field(gpu, (int)settings->sim_viz);
+    } else {
+        pack_output_field(gpu, (int)settings->sim_viz);
+        if (do_probe) {
+            refresh_buoyancy_probe(gpu, false);
+        }
+    }
+
+    const double finish_ms = (GetTime() - t0) * 1000.0;
+    gpu->last_step_ms += finish_ms;
+    sim->last_step_ms += finish_ms;
 }
 
 void fluid_gpu_repack(FluidGpuSolver *gpu, SimVizMode viz_mode)

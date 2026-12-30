@@ -16,7 +16,7 @@ bool is_u_valid(ivec2 q, ivec2 lim, float val)
         texelFetch(u_tex_solid, ivec2(q.x - 1, q.y), 0).a >= 0.5) return false;
     float p0 = texelFetch(u_tex_dens, q, 0).r;
     float p1 = texelFetch(u_tex_dens, ivec2(q.x - 1, q.y), 0).r;
-    if (p0 > 0.04 || p1 > 0.04) return true;
+    if (p0 > 0.004 || p1 > 0.004) return true;
     return (u_pass > 0 && abs(val) > 1e-4);
 }
 
@@ -27,7 +27,7 @@ bool is_v_valid(ivec2 q, ivec2 lim, float val)
         texelFetch(u_tex_solid, ivec2(q.x, q.y - 1), 0).a >= 0.5) return false;
     float p0 = texelFetch(u_tex_dens, q, 0).r;
     float p1 = texelFetch(u_tex_dens, ivec2(q.x, q.y - 1), 0).r;
-    if (p0 > 0.04 || p1 > 0.04) return true;
+    if (p0 > 0.004 || p1 > 0.004) return true;
     return (u_pass > 0 && abs(val) > 1e-4);
 }
 

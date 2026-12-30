@@ -39,7 +39,10 @@ void platform_sync_window_flags(const AppSettings *settings)
     }
 }
 
-int platform_get_monitor_hz(void)
+static int g_cached_monitor_hz = 0;
+static double g_last_hz_query_time = -10.0;
+
+static int query_monitor_hz_uncached(void)
 {
     int hz = GetMonitorRefreshRate(GetCurrentMonitor());
     if (hz < 30 || hz > 1000) {
@@ -48,14 +51,37 @@ int platform_get_monitor_hz(void)
     if (hz < 30 || hz > 1000) {
         hz = 240;
     }
+    g_cached_monitor_hz = hz;
+    g_last_hz_query_time = GetTime();
     return hz;
+}
+
+int platform_get_monitor_hz(void)
+{
+    /* Avoid per-frame synchronous XRRGetScreenResourcesCurrent X11 round-trips
+     * (which cost 5-15ms/frame on multi-monitor X11 desktops): cache for 1.0s. */
+    const double now = GetTime();
+    if (g_cached_monitor_hz <= 0 || (now - g_last_hz_query_time) >= 1.0) {
+        return query_monitor_hz_uncached();
+    }
+    return g_cached_monitor_hz;
+}
+
+static void force_disable_vsync(void)
+{
+    /* Raylib's ClearWindowState(FLAG_VSYNC_HINT) is a no-op if the bit isn't set,
+     * even when a driver/compositor reset swap interval after window maximize/focus. */
+    if (!IsWindowState(FLAG_VSYNC_HINT)) {
+        SetWindowState(FLAG_VSYNC_HINT);
+    }
+    ClearWindowState(FLAG_VSYNC_HINT);
 }
 
 void platform_set_frame_pace(FramePaceMode mode, bool focused)
 {
     if (!focused && mode != FRAME_PACE_UNCAP) {
         /* Yield compositor & GPU queues cleanly when user switches to another game/app */
-        ClearWindowState(FLAG_VSYNC_HINT);
+        force_disable_vsync();
         SetTargetFPS(30);
         return;
     }
@@ -64,13 +90,13 @@ void platform_set_frame_pace(FramePaceMode mode, bool focused)
         SetTargetFPS(0);
         SetWindowState(FLAG_VSYNC_HINT);
     } else if (mode == FRAME_PACE_UNCAP) {
-        ClearWindowState(FLAG_VSYNC_HINT);
+        force_disable_vsync();
         SetTargetFPS(0);
     } else {
         /* Software-paced to active monitor Hz: avoids both X11 60Hz compositor VSync
          * clamping on mixed-refresh monitors and DRI3 swapchain flooding at 3000 FPS. */
-        ClearWindowState(FLAG_VSYNC_HINT);
-        SetTargetFPS(platform_get_monitor_hz());
+        force_disable_vsync();
+        SetTargetFPS(query_monitor_hz_uncached());
     }
 }
 

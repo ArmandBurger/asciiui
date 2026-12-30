@@ -64,6 +64,7 @@ set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(ASCIIUI_SHADERS
     ascii_grid
     fluid_ema
+    fluid_cell
     fluid_draw
     gpu_fluid_inject
     gpu_fluid_forces
@@ -135,6 +136,8 @@ if(EMSCRIPTEN)
         src/fluid_mgpcg.c
         src/rigid_letters.c
         src/fluid_render.c
+        src/ascii_renderer.c
+        src/fluid_gpu.c
         PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-msimd128;-fno-lto"
     )
 

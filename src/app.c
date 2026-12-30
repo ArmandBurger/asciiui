@@ -498,14 +498,14 @@ void app_frame(void *ctx)
 
     if (!app->settings.sim_paused) {
         /* Bounded multi-substep accumulator: keeps water at real-time speed through brief
-         * OS/compositor swap hiccups while preventing runaway spiral-of-death or background load. */
+         * OS/compositor swap hiccups while preventing 3x substep spiral-of-death on 60Hz web. */
         const float sim_dt = fminf(dt, 1.0f / 30.0f);
         const float max_sub_dt = 1.0f / 120.0f;
         int n_sub = 1;
         if (platform_is_web() || app->last_window_focused || app->hud.frame_pace == FRAME_PACE_UNCAP) {
             n_sub = (int)ceilf(sim_dt / max_sub_dt);
             if (n_sub < 1) n_sub = 1;
-            else if (n_sub > 3) n_sub = 3;
+            else if (n_sub > 2) n_sub = 2;
         }
         const float sub_dt = sim_dt / (float)n_sub;
         const bool using_gpu = app_using_gpu_solver(app);
@@ -513,11 +513,16 @@ void app_frame(void *ctx)
         for (int s = 0; s < n_sub; s++) {
             if (using_gpu) {
                 fluid_gpu_step(&app->gpu_sim, &app->sim, &app->settings, sub_dt);
-                app->last_viz_mode = app->settings.sim_viz;
             } else {
                 fluid_sim_step(&app->sim, &app->settings, sub_dt);
             }
             total_step_ms += app->sim.last_step_ms;
+        }
+        if (using_gpu) {
+            const double before_finish = app->gpu_sim.last_step_ms;
+            fluid_gpu_finish_frame(&app->gpu_sim, &app->sim, &app->settings, dt);
+            app->last_viz_mode = app->settings.sim_viz;
+            total_step_ms += (app->gpu_sim.last_step_ms - before_finish);
         }
         app->sim.last_step_ms = total_step_ms;
     }

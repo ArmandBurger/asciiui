@@ -51,9 +51,13 @@ typedef struct {
     int loc_shadow_px;
     int loc_shadow_color;
 
-    /* Tier 3: GPU Fluid-to-ASCII pipeline (raw sim upload + 16-bit EMA FBO + fluid shader) */
+    /* Tier 3: GPU Fluid-to-ASCII pipeline (raw sim upload + 16-bit EMA + MRT cell resolve + thin draw) */
     Shader fluid_ema_shader;
+    Shader fluid_cell_shader;
     Shader fluid_draw_shader;
+    unsigned int fs_vao;
+    unsigned int fs_vbo;
+
     Texture2D tex_fluid_raw[ASCII_RENDERER_FLUID_SLOTS];
     Texture2D active_fluid_raw_tex;
     int fluid_raw_w;
@@ -63,6 +67,9 @@ typedef struct {
     int buf_fluid_cap;
 
     RenderTexture2D fluid_ema_rt[2];
+    unsigned int fluid_cell_fbo;
+    Texture2D fluid_cell_fg_tex;
+    Texture2D fluid_cell_meta_tex;
     int ema_cap_cols;
     int ema_cap_rows;
     int ema_prev_cols;
@@ -81,34 +88,39 @@ typedef struct {
     int ema_loc_resized;
     int ema_loc_viz_mode;
 
-    /* fluid_draw.frag uniform locations */
-    int fdraw_loc_tex_raw;
-    int fdraw_loc_tex_ema;
-    int fdraw_loc_tex_overlay_meta;
+    /* fluid_cell.frag (cell-resolution MRT resolve) uniform locations */
+    int fcell_loc_tex_raw;
+    int fcell_loc_tex_ema;
+    int fcell_loc_tex_overlay_meta;
+    int fcell_loc_grid_size;
+    int fcell_loc_atlas_grid;
+    int fcell_loc_viz_mode;
+    int fcell_loc_palette_mode;
+    int fcell_loc_gravity_dir;
+    int fcell_loc_braille_base;
+    int fcell_loc_palette_count;
+    int fcell_loc_palette_tiles;
+    int fcell_loc_extra_tiles;
+    int fcell_loc_dot_tile;
+    int fcell_loc_dot_color;
+    int fcell_loc_water_deep;
+    int fcell_loc_water_mid;
+    int fcell_loc_water_crest;
+    int fcell_loc_water_foam;
+    int fcell_loc_accent;
+    int fcell_loc_text_muted;
+
+    /* fluid_draw.frag (ultra-thin fullscreen pass) uniform locations */
+    int fdraw_loc_tex_cell_fg;
+    int fdraw_loc_tex_cell_meta;
     int fdraw_loc_grid_origin;
     int fdraw_loc_cell_size;
     int fdraw_loc_grid_size;
-    int fdraw_loc_tex_size;
     int fdraw_loc_screen_size;
     int fdraw_loc_render_size;
     int fdraw_loc_atlas_grid;
     int fdraw_loc_tile_size;
-    int fdraw_loc_viz_mode;
-    int fdraw_loc_palette_mode;
-    int fdraw_loc_gravity_dir;
-    int fdraw_loc_braille_base;
-    int fdraw_loc_palette_count;
-    int fdraw_loc_palette_tiles;
-    int fdraw_loc_extra_tiles;
-    int fdraw_loc_dot_tile;
     int fdraw_loc_grid_bg;
-    int fdraw_loc_dot_color;
-    int fdraw_loc_water_deep;
-    int fdraw_loc_water_mid;
-    int fdraw_loc_water_crest;
-    int fdraw_loc_water_foam;
-    int fdraw_loc_accent;
-    int fdraw_loc_text_muted;
 
     uint8_t *buf_fg;
     uint8_t *buf_bg;

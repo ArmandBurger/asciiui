@@ -85,7 +85,7 @@ void main()
         } else {
             u = 0.0;
         }
-    } else if (phiL > 0.04 || phiC > 0.04) {
+    } else if (phiL > 0.004 || phiC > 0.004) {
         vec2 pos_u = vec2(float(p.x), float(p.y) + 0.5);
         u = u * u_visc_damp + eval_gravity(pos_u).x * u_dt;
 
@@ -137,7 +137,7 @@ void main()
         } else {
             v = 0.0;
         }
-    } else if (phiU > 0.04 || phiC > 0.04) {
+    } else if (phiU > 0.004 || phiC > 0.004) {
         vec2 pos_v = vec2(float(p.x) + 0.5, float(p.y));
         v = v * u_visc_damp + eval_gravity(pos_v).y * u_dt;
 

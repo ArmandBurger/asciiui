@@ -898,7 +898,7 @@ static void extrapolate_velocities(FluidSim *sim)
             const int row = j * nxp;
             for (int i = 1; i < nx; i++) {
                 const int idx = row + i;
-                if (u_valid[idx]) continue;
+                if (u_valid[idx] || sim->u_theta[idx] <= 1e-4f) continue;
                 const int ml = (u_valid[idx - 1] == 1);
                 const int mr = (u_valid[idx + 1] == 1);
                 const int mt = (u_valid[idx - nxp] == 1);
@@ -921,7 +921,7 @@ static void extrapolate_velocities(FluidSim *sim)
             const int row = j * nx;
             for (int i = 1; i < nx - 1; i++) {
                 const int idx = row + i;
-                if (v_valid[idx]) continue;
+                if (v_valid[idx] || sim->v_theta[idx] <= 1e-4f) continue;
                 const int ml = (v_valid[idx - 1] == 1);
                 const int mr = (v_valid[idx + 1] == 1);
                 const int mt = (v_valid[idx - nx] == 1);
@@ -948,8 +948,22 @@ static inline void resolve_particle_solid_sdf(const FluidSim *sim,
     const int nx = sim->nx;
     const int ny = sim->ny;
 
-    *x = clampf_val(*x, 1.55f, (float)nx - 1.55f);
-    *y = clampf_val(*y, 1.55f, (float)ny - 1.55f);
+    const float max_x = (float)nx - 1.55f;
+    const float max_y = (float)ny - 1.55f;
+    if (*x <= 1.55f) {
+        *x = 1.55f;
+        if (*vx < 0.0f) *vx = 0.0f;
+    } else if (*x >= max_x) {
+        *x = max_x;
+        if (*vx > 0.0f) *vx = 0.0f;
+    }
+    if (*y <= 1.55f) {
+        *y = 1.55f;
+        if (*vy < 0.0f) *vy = 0.0f;
+    } else if (*y >= max_y) {
+        *y = max_y;
+        if (*vy > 0.0f) *vy = 0.0f;
+    }
 
     /* Exact Lipschitz fast-path: |grad(SDF)| <= 1 and the furthest bilinear corner
      * is <= sqrt(2) cells from (ci, cj), so solid_sdf[ci,cj] > 1.6f guarantees
@@ -2010,13 +2024,20 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
         px += new_vx * dt;
         py += new_vy * dt;
 
-        /* Relax over-dense bulk particles BEFORE the single fast-path SDF push */
+        /* Relax over-dense bulk particles BEFORE the single fast-path SDF push.
+         * Use Neumann zero-gradient BC across solid neighbors so water near walls
+         * is never pushed INTO walls. */
         const int ci = clampi_val((int)px, 1, nx - 2);
         const int cj = clampi_val((int)py, 1, ny - 2);
         const int cidx = cj * nx + ci;
-        if (dens_grid[cidx] > 1.05f) {
-            const float dgx = dens_grid[cidx + 1] - dens_grid[cidx - 1];
-            const float dgy = dens_grid[cidx + nx] - dens_grid[cidx - nx];
+        const float dc = dens_grid[cidx];
+        if (dc > 1.05f) {
+            const float dr = (solid_grid[cidx + 1]  <= 0.0f) ? dc : dens_grid[cidx + 1];
+            const float dl = (solid_grid[cidx - 1]  <= 0.0f) ? dc : dens_grid[cidx - 1];
+            const float dd = (solid_grid[cidx + nx] <= 0.0f) ? dc : dens_grid[cidx + nx];
+            const float du = (solid_grid[cidx - nx] <= 0.0f) ? dc : dens_grid[cidx - nx];
+            const float dgx = dr - dl;
+            const float dgy = dd - du;
             px -= clampf_val(dgx * 0.045f, -0.18f, 0.18f);
             py -= clampf_val(dgy * 0.045f, -0.18f, 0.18f);
         }
@@ -2029,15 +2050,24 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
         vy_arr[p] = new_vy;
     }
 
-    /* 9. Update 8x8 calm-water sleep tiles (1-tile 8-connected dilation + 6-frame hysteresis) */
-    if (sim->sleep_cooldown > 0) {
-        sim->sleep_cooldown--;
+    /* 9. Update 8x8 calm-water sleep tiles (1-tile 8-connected dilation + 6-frame hysteresis).
+     * Never sleep under radial/tilted/zero gravity, or in tiles with sparse airborne droplets
+     * or unsupported water hanging above air in the gravity direction. */
+    const bool allow_sleep = (settings->sim_gravity != SIM_GRAV_ZERO &&
+                              settings->sim_gravity_dir != SIM_GRAV_DIR_POINT &&
+                              settings->sim_gravity_dir != SIM_GRAV_DIR_TILT);
+    if (sim->sleep_cooldown > 0 || !allow_sleep) {
+        if (sim->sleep_cooldown > 0) sim->sleep_cooldown--;
         memset(sim->tile_sleep, 0, (size_t)n_tiles);
         memset(sim->tile_calm_streak, 0, (size_t)n_tiles);
     } else {
         uint8_t *restrict awake_raw = sim->tile_awake_tmp;
         const float wake_spd = fmaxf(0.95f, (float)ny * 0.014f);
         const float wake_spd2 = wake_spd * wake_spd;
+        int grav_off = nx; /* SIM_GRAV_DIR_BOTTOM */
+        if (settings->sim_gravity_dir == SIM_GRAV_DIR_TOP) grav_off = -nx;
+        else if (settings->sim_gravity_dir == SIM_GRAV_DIR_LEFT) grav_off = -1;
+        else if (settings->sim_gravity_dir == SIM_GRAV_DIR_RIGHT) grav_off = 1;
 
         for (int tj = 0; tj < tile_ny; tj++) {
             const int j0 = tj << 3;
@@ -2052,7 +2082,19 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
                     const int urow = j * nxp;
                     for (int i = i0; i < i1; i++) {
                         const int cidx = crow + i;
-                        if (sim->cell_type[cidx] != FLUID_CELL_FLUID) continue;
+                        const uint8_t ct = sim->cell_type[cidx];
+                        if (ct == FLUID_CELL_AIR) {
+                            /* Keep tiles with sparse splash droplets awake so they fall */
+                            if (dens_grid[cidx] > 0.005f) { awake = 1; break; }
+                            continue;
+                        }
+                        if (ct != FLUID_CELL_FLUID) continue;
+                        /* Keep unsupported water (air immediately in gravity direction) awake */
+                        if (j > 0 && j < ny - 1 && i > 0 && i < nx - 1 &&
+                            sim->cell_type[cidx + grav_off] == FLUID_CELL_AIR) {
+                            awake = 1;
+                            break;
+                        }
                         const float cu = 0.5f * (u_grid[urow + i] + u_grid[urow + i + 1]);
                         const float cv = 0.5f * (v_grid[crow + i] + v_grid[crow + nx + i]);
                         if (cu * cu + cv * cv > wake_spd2) { awake = 1; break; }

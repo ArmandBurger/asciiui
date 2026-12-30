@@ -15,17 +15,18 @@ bool cell_is_solid(ivec2 q, ivec2 lim)
     return texelFetch(u_tex_solid, q, 0).a >= 0.5;
 }
 
-float fetch_phi01(ivec2 q, ivec2 lim)
+float fetch_phi01_neumann(ivec2 q, ivec2 lim, float fallback_phi)
 {
     q = clamp(q, ivec2(0), lim);
-    if (cell_is_solid(q, lim)) return 0.0;
+    if (cell_is_solid(q, lim)) return fallback_phi;
     return clamp(texelFetch(texture0, q, 0).r, 0.0, 1.0);
 }
 
 vec2 cell_normal(ivec2 q, ivec2 lim)
 {
-    float gx = fetch_phi01(q + ivec2(1, 0), lim) - fetch_phi01(q - ivec2(1, 0), lim);
-    float gy = fetch_phi01(q + ivec2(0, 1), lim) - fetch_phi01(q - ivec2(0, 1), lim);
+    float pc = clamp(texelFetch(texture0, clamp(q, ivec2(0), lim), 0).r, 0.0, 1.0);
+    float gx = fetch_phi01_neumann(q + ivec2(1, 0), lim, pc) - fetch_phi01_neumann(q - ivec2(1, 0), lim, pc);
+    float gy = fetch_phi01_neumann(q + ivec2(0, 1), lim, pc) - fetch_phi01_neumann(q - ivec2(0, 1), lim, pc);
     float len = length(vec2(gx, gy));
     return (len > 1e-4) ? (vec2(gx, gy) / len) : vec2(0.0);
 }
