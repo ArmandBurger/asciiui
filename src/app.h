@@ -37,6 +37,8 @@ typedef struct {
 
     int last_win_w;
     int last_win_h;
+    bool last_window_focused;
+    int last_monitor_hz;
     double last_resize_time;
     bool pending_aspect_sync;
     ThemeId last_synced_theme;

@@ -10,10 +10,18 @@
 typedef void (*PlatformFrameFn)(void *ctx);
 typedef bool (*PlatformShouldExitFn)(void *ctx);
 
+typedef enum {
+    FRAME_PACE_MATCH_HZ = 0, /* Software-paced to active monitor Hz (avoids X11 60Hz VSync trap & DRI3 spam) */
+    FRAME_PACE_UNCAP    = 1, /* Uncapped maximum FPS */
+    FRAME_PACE_VSYNC    = 2, /* Hardware swap-interval VSync */
+    FRAME_PACE_COUNT    = 3
+} FramePaceMode;
+
 /* Window lifecycle & platform capabilities */
 bool platform_init_window(const AppSettings *settings, const char *title);
 void platform_sync_window_flags(const AppSettings *settings);
-void platform_set_vsync(bool enabled);
+void platform_set_frame_pace(FramePaceMode mode, bool focused);
+int platform_get_monitor_hz(void);
 void platform_sync_viewport(void);
 void platform_sync_page_bg(Color bg);
 void platform_toggle_fullscreen(void);

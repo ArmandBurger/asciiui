@@ -7,8 +7,7 @@ bool platform_init_window(const AppSettings *settings, const char *title)
 {
     unsigned int flags = FLAG_WINDOW_RESIZABLE |
                          FLAG_WINDOW_MAXIMIZED |
-                         FLAG_WINDOW_TRANSPARENT |
-                         FLAG_VSYNC_HINT;
+                         FLAG_WINDOW_TRANSPARENT;
     if (!settings->decorated) flags |= FLAG_WINDOW_UNDECORATED;
     if (settings->always_on_top) flags |= FLAG_WINDOW_TOPMOST;
 
@@ -20,6 +19,7 @@ bool platform_init_window(const AppSettings *settings, const char *title)
     }
     MaximizeWindow();
     SetExitKey(KEY_NULL);
+    platform_set_frame_pace(FRAME_PACE_MATCH_HZ, true);
     return true;
 }
 
@@ -39,12 +39,38 @@ void platform_sync_window_flags(const AppSettings *settings)
     }
 }
 
-void platform_set_vsync(bool enabled)
+int platform_get_monitor_hz(void)
 {
-    if (enabled) {
-        SetWindowState(FLAG_VSYNC_HINT);
-    } else {
+    int hz = GetMonitorRefreshRate(GetCurrentMonitor());
+    if (hz < 30 || hz > 1000) {
+        hz = GetMonitorRefreshRate(0);
+    }
+    if (hz < 30 || hz > 1000) {
+        hz = 240;
+    }
+    return hz;
+}
+
+void platform_set_frame_pace(FramePaceMode mode, bool focused)
+{
+    if (!focused && mode != FRAME_PACE_UNCAP) {
+        /* Yield compositor & GPU queues cleanly when user switches to another game/app */
         ClearWindowState(FLAG_VSYNC_HINT);
+        SetTargetFPS(30);
+        return;
+    }
+
+    if (mode == FRAME_PACE_VSYNC) {
+        SetTargetFPS(0);
+        SetWindowState(FLAG_VSYNC_HINT);
+    } else if (mode == FRAME_PACE_UNCAP) {
+        ClearWindowState(FLAG_VSYNC_HINT);
+        SetTargetFPS(0);
+    } else {
+        /* Software-paced to active monitor Hz: avoids both X11 60Hz compositor VSync
+         * clamping on mixed-refresh monitors and DRI3 swapchain flooding at 3000 FPS. */
+        ClearWindowState(FLAG_VSYNC_HINT);
+        SetTargetFPS(platform_get_monitor_hz());
     }
 }
 

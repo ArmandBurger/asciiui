@@ -60,9 +60,15 @@ void platform_sync_window_flags(const AppSettings *settings)
     (void)settings;
 }
 
-void platform_set_vsync(bool enabled)
+int platform_get_monitor_hz(void)
 {
-    (void)enabled;
+    return 60;
+}
+
+void platform_set_frame_pace(FramePaceMode mode, bool focused)
+{
+    (void)mode;
+    (void)focused;
 }
 
 void platform_sync_viewport(void)

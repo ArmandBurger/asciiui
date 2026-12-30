@@ -698,15 +698,21 @@ bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim)
     return true;
 }
 
-static void run_mg_smooth(FluidGpuSolver *gpu, int level, int iters, float omega, int lcp)
+static void run_mg_smooth(FluidGpuSolver *gpu, int level, int iters, float omega,
+                          int lcp, bool zero_init)
 {
     const float sz[2] = { (float)gpu->mg_w[level], (float)gpu->mg_h[level] };
     SetShaderValue(gpu->sh_mg_smooth, gpu->loc_mg_smooth.level_size, sz, SHADER_UNIFORM_VEC2);
     SetShaderValue(gpu->sh_mg_smooth, gpu->loc_mg_smooth.omega, &omega, SHADER_UNIFORM_FLOAT);
 
     for (int it = 0; it < iters; it++) {
-        const int use_lcp = (lcp != 0 && it == iters - 1) ? 1 : 0;
-        SetShaderValue(gpu->sh_mg_smooth, gpu->loc_mg_smooth.lcp, &use_lcp, SHADER_UNIFORM_INT);
+        int mode = 0;
+        if (zero_init && it == 0) {
+            mode = 2; /* Zero initial guess: skip texture0 read and separate clear pass */
+        } else if (lcp != 0 && it == iters - 1) {
+            mode = 1;
+        }
+        SetShaderValue(gpu->sh_mg_smooth, gpu->loc_mg_smooth.lcp, &mode, SHADER_UNIFORM_INT);
         const int src = gpu->mg_p_slot[level];
         const int dst = 1 - src;
         draw_pass_tex(gpu->mg_p_rt[level][dst], gpu->sh_mg_smooth,
@@ -717,14 +723,16 @@ static void run_mg_smooth(FluidGpuSolver *gpu, int level, int iters, float omega
     }
 }
 
-static void run_mg_vcycle(FluidGpuSolver *gpu)
+static void run_mg_vcycle(FluidGpuSolver *gpu, bool warmup)
 {
     const int n_lvls = gpu->mg_levels;
     if (n_lvls <= 0) return;
 
-    /* Downward leg: pre-smooth & restrict residual to coarser levels */
+    const int pre_iters = warmup ? 2 : 1;
+
+    /* Downward leg: pre-smooth & restrict residual to coarser levels (zero_init skips clear passes!) */
     for (int l = 0; l < n_lvls - 1; l++) {
-        run_mg_smooth(gpu, l, 2, 0.80f, 0);
+        run_mg_smooth(gpu, l, pre_iters, 0.80f, 0, l > 0);
 
         const float f_sz[2] = { (float)gpu->mg_w[l], (float)gpu->mg_h[l] };
         const float c_sz[2] = { (float)gpu->mg_w[l + 1], (float)gpu->mg_h[l + 1] };
@@ -735,15 +743,12 @@ static void run_mg_vcycle(FluidGpuSolver *gpu)
                       gpu->mg_p_rt[l][gpu->mg_p_slot[l]].texture,
                       gpu->loc_mg_restrict.tex_rhs, gpu->mg_rhs_rt[l].texture,
                       -1, (Texture2D){ 0 }, -1, (Texture2D){ 0 });
-
-        clear_rt_zero(gpu->mg_p_rt[l + 1][0]);
-        gpu->mg_p_slot[l + 1] = 0;
     }
 
-    /* Coarsest level solve (tiny grid: 8 damped Jacobi iterations take < 0.005 ms) */
-    run_mg_smooth(gpu, n_lvls - 1, 8, 0.85f, 0);
+    /* Coarsest level solve (first sweep uses zero_init, no separate clear FBO pass) */
+    run_mg_smooth(gpu, n_lvls - 1, warmup ? 8 : 5, 0.85f, 0, true);
 
-    /* Upward leg: prolong coarse correction & post-smooth (+ Wall LCP on level 0) */
+    /* Upward leg: prolong coarse correction & post-smooth (2 sweeps on finest L0, 1 on coarse) */
     for (int l = n_lvls - 2; l >= 0; l--) {
         const float f_sz[2] = { (float)gpu->mg_w[l], (float)gpu->mg_h[l] };
         const float c_sz[2] = { (float)gpu->mg_w[l + 1], (float)gpu->mg_h[l + 1] };
@@ -759,7 +764,7 @@ static void run_mg_vcycle(FluidGpuSolver *gpu)
                       -1, (Texture2D){ 0 });
         gpu->mg_p_slot[l] = dst;
 
-        run_mg_smooth(gpu, l, 2, 0.80f, 0);
+        run_mg_smooth(gpu, l, (l == 0 || warmup) ? 2 : 1, 0.80f, 0, false);
     }
 }
 
@@ -978,10 +983,11 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
     }
 
     /* 4. GPU Geometric Multigrid V-Cycle Pressure Solve (warm-started) */
-    const int n_vcycles = (gpu->warmup_frames > 0) ? 2 : 1;
+    const bool is_warmup = (gpu->warmup_frames > 0);
+    const int n_vcycles = is_warmup ? 2 : 1;
     if (gpu->warmup_frames > 0) gpu->warmup_frames--;
     for (int vc = 0; vc < n_vcycles; vc++) {
-        run_mg_vcycle(gpu);
+        run_mg_vcycle(gpu, is_warmup);
     }
 
     /* 5. Staggered MAC pressure projection + vorticity */

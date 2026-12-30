@@ -4,6 +4,7 @@
 #include "ascii_grid.h"
 #include "fluid_render.h"
 #include "fluid_sim.h"
+#include "platform.h"
 #include "theme.h"
 
 #include <stdbool.h>
@@ -32,8 +33,8 @@ typedef struct {
 
     double smoothed_sim_ms;
     double smoothed_rend_ms;
-    bool vsync_enabled;
-    bool request_vsync_toggle;
+    FramePaceMode frame_pace;
+    bool request_pace_update;
     bool request_preset_reload;
     bool request_clear_walls;
     bool settings_changed;

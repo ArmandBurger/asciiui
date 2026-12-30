@@ -92,12 +92,14 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
     }
 
     const float cell_h = app->display_cell_scale;
-    const float cell_w = fmaxf(6.0f, cell_h * app->renderer.glyph_aspect);
+    const float raw_cell_w = cell_h * app->renderer.glyph_aspect;
+    const float cell_w = fmaxf(6.0f, (app->display_cell_scale == target_scale)
+                                     ? roundf(raw_cell_w) : raw_cell_w);
     ascii_grid_resize(&app->canvas_grid, win_w, win_h, cell_w, cell_h);
 
     app->ui_cell_scale = compute_ui_cell_scale(win_w, win_h, app->renderer.glyph_aspect);
     const float ui_cell_h = app->ui_cell_scale;
-    const float ui_cell_w = fmaxf(6.0f, ui_cell_h * app->renderer.glyph_aspect);
+    const float ui_cell_w = fmaxf(6.0f, roundf(ui_cell_h * app->renderer.glyph_aspect));
     ascii_grid_resize(&app->ui_grid, win_w, win_h, ui_cell_w, ui_cell_h);
 
     /* Debounced dynamic MAC aspect-ratio adaptation after viewport resize settles */
@@ -149,9 +151,11 @@ static void process_requests(App *app)
         platform_toggle_fullscreen();
         app->menu.request_web_fullscreen = false;
     }
-    if (app->hud.request_vsync_toggle) {
-        platform_set_vsync(app->hud.vsync_enabled);
-        app->hud.request_vsync_toggle = false;
+    if (app->hud.request_pace_update) {
+        app->last_window_focused = IsWindowFocused();
+        app->last_monitor_hz = platform_get_monitor_hz();
+        platform_set_frame_pace(app->hud.frame_pace, app->last_window_focused);
+        app->hud.request_pace_update = false;
     }
     if (app->menu.settings_dirty || app->hud.settings_changed) {
         const bool logo_toggled = (app->sim.logo_obstacle_enabled != app->settings.sim_logo_obstacle);
@@ -308,6 +312,9 @@ bool app_init(App *app)
     app->last_logo_sdf_time = -10.0;
     app->last_win_w = GetScreenWidth();
     app->last_win_h = GetScreenHeight();
+    app->last_window_focused = IsWindowFocused();
+    app->last_monitor_hz = platform_get_monitor_hz();
+    platform_set_frame_pace(app->hud.frame_pace, app->last_window_focused);
     app->display_cell_scale = (float)app->settings.cell_scale;
     app->ui_cell_scale = compute_ui_cell_scale(app->last_win_w, app->last_win_h,
                                                app->renderer.glyph_aspect);
@@ -361,6 +368,17 @@ void app_frame(void *ctx)
 
     platform_sync_viewport();
 
+    if (!platform_is_web()) {
+        const bool focused = IsWindowFocused();
+        const int mon_hz = (focused && app->hud.frame_pace == FRAME_PACE_MATCH_HZ)
+            ? platform_get_monitor_hz() : app->last_monitor_hz;
+        if (focused != app->last_window_focused || mon_hz != app->last_monitor_hz) {
+            app->last_window_focused = focused;
+            app->last_monitor_hz = mon_hz;
+            platform_set_frame_pace(app->hud.frame_pace, focused);
+        }
+    }
+
     const float raw_dt = GetFrameTime();
     const float dt = (raw_dt > 0.0f && raw_dt < 0.05f) ? raw_dt : (1.0f / 280.0f);
     const double time_sec = GetTime();
@@ -380,13 +398,29 @@ void app_frame(void *ctx)
     process_requests(app);
 
     if (!app->settings.sim_paused) {
-        const float step_dt = fminf(dt, 1.0f / 100.0f);
-        if (app_using_gpu_solver(app)) {
-            fluid_gpu_step(&app->gpu_sim, &app->sim, &app->settings, step_dt);
-            app->last_viz_mode = app->settings.sim_viz;
-        } else {
-            fluid_sim_step(&app->sim, &app->settings, step_dt);
+        /* Bounded multi-substep accumulator: keeps water at real-time speed through brief
+         * OS/compositor swap hiccups while preventing runaway spiral-of-death or background load. */
+        const float sim_dt = fminf(dt, 1.0f / 30.0f);
+        const float max_sub_dt = 1.0f / 120.0f;
+        int n_sub = 1;
+        if (platform_is_web() || app->last_window_focused || app->hud.frame_pace == FRAME_PACE_UNCAP) {
+            n_sub = (int)ceilf(sim_dt / max_sub_dt);
+            if (n_sub < 1) n_sub = 1;
+            else if (n_sub > 3) n_sub = 3;
         }
+        const float sub_dt = sim_dt / (float)n_sub;
+        const bool using_gpu = app_using_gpu_solver(app);
+        double total_step_ms = 0.0;
+        for (int s = 0; s < n_sub; s++) {
+            if (using_gpu) {
+                fluid_gpu_step(&app->gpu_sim, &app->sim, &app->settings, sub_dt);
+                app->last_viz_mode = app->settings.sim_viz;
+            } else {
+                fluid_sim_step(&app->sim, &app->settings, sub_dt);
+            }
+            total_step_ms += app->sim.last_step_ms;
+        }
+        app->sim.last_step_ms = total_step_ms;
     }
 
     compose_and_render(app, dt, time_sec);

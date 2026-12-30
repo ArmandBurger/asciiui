@@ -145,7 +145,7 @@ void fluid_hud_init(FluidHudState *hud)
     hud->letter_mode = LETTER_BODY_FLOAT;
     hud->flow_kind = FLOW_NODE_SPIGOT;
     hud->dragging_pinned_letter = -1;
-    hud->vsync_enabled = true;
+    hud->frame_pace = FRAME_PACE_MATCH_HZ;
 }
 
 static bool handle_toolbar_click(FluidHudState *hud, FluidSim *sim, AppSettings *settings,
@@ -360,8 +360,8 @@ static void handle_keyboard_shortcuts(FluidHudState *hud, FluidSim *sim,
             hud->settings_changed = true;
         }
         if (IsKeyPressed(KEY_F) && !platform_is_web()) {
-            hud->vsync_enabled = !hud->vsync_enabled;
-            hud->request_vsync_toggle = true;
+            hud->frame_pace = (FramePaceMode)(((int)hud->frame_pace + 1) % FRAME_PACE_COUNT);
+            hud->request_pace_update = true;
         }
     }
 
@@ -783,13 +783,23 @@ void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
                      settings->sim_paused ? " [PAUSED]" : "");
         }
     } else {
+        char pace_lbl[16];
+        if (!IsWindowFocused() && hud->frame_pace != FRAME_PACE_UNCAP) {
+            snprintf(pace_lbl, sizeof(pace_lbl), "BG:30");
+        } else if (hud->frame_pace == FRAME_PACE_MATCH_HZ) {
+            snprintf(pace_lbl, sizeof(pace_lbl), "%dHZ", platform_get_monitor_hz());
+        } else if (hud->frame_pace == FRAME_PACE_UNCAP) {
+            snprintf(pace_lbl, sizeof(pace_lbl), "UNCAP");
+        } else {
+            snprintf(pace_lbl, sizeof(pace_lbl), "VSYNC");
+        }
         if (using_gpu_solver) {
             snprintf(stats, sizeof(stats), " %3d FPS | %.1fms | GPU %dx%d | OBJ:%d/%d | [F:%s]%s ",
                      current_fps,
                      hud->smoothed_sim_ms,
                      sim->nx, sim->ny,
                      obj_cnt, FLUID_MAX_RIGID_LETTERS,
-                     hud->vsync_enabled ? "VSYNC" : "UNCAP",
+                     pace_lbl,
                      settings->sim_paused ? " [PAUSED]" : "");
         } else {
             snprintf(stats, sizeof(stats), " %3d FPS | %.1fms | %.1fk P | OBJ:%d/%d | [F:%s]%s ",
@@ -797,7 +807,7 @@ void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
                      hud->smoothed_sim_ms,
                      (double)sim->num_particles / 1000.0,
                      obj_cnt, FLUID_MAX_RIGID_LETTERS,
-                     hud->vsync_enabled ? "VSYNC" : "UNCAP",
+                     pace_lbl,
                      settings->sim_paused ? " [PAUSED]" : "");
         }
     }

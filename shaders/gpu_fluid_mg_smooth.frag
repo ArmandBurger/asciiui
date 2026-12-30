@@ -7,7 +7,7 @@ uniform sampler2D u_tex_rhs; /* mg_rhs_rt[L] (RGBA16F: .r=rhs, .g=fluid, .b=soli
 
 uniform vec2 u_level_size;
 uniform float u_omega;       /* Damped Jacobi relaxation (~0.80) */
-uniform int u_lcp;           /* 1 = Wall-Separation LCP clamp at solid-adjacent cells */
+uniform int u_lcp;           /* 0=normal, 1=Wall-Separation LCP, 2=zero-init sweep (skips FBO clear) */
 
 void main()
 {
@@ -18,6 +18,12 @@ void main()
     vec4 rhs_info = texelFetch(u_tex_rhs, p, 0);
     if (rhs_info.g < 0.5 || rhs_info.a <= 0.0) {
         finalColor = vec4(0.0);
+        return;
+    }
+
+    if (u_lcp == 2) {
+        /* First coarse-level sweep from zero initial guess: eliminates clear_rt_zero FBO pass */
+        finalColor = vec4(u_omega * rhs_info.r * rhs_info.a, 0.0, 0.0, 0.0);
         return;
     }
 
