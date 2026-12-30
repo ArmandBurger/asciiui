@@ -189,7 +189,7 @@ run-debug: build-debug
 	./build/debug/asciiui
 
 # Serve the built WASM web app locally
-serve-wasm port="8080": build-wasm
+serve port="8080": build-wasm
 	@echo "Serving dist/wasm at http://localhost:{{port}}"
 	python3 -m http.server {{port}} --directory dist/wasm
 
