@@ -85,7 +85,7 @@ void main()
         } else {
             u = 0.0;
         }
-    } else if (phiL > 0.004 || phiC > 0.004) {
+    } else if (phiL > 0.25 || phiC > 0.25) {
         vec2 pos_u = vec2(float(p.x), float(p.y) + 0.5);
         u = u * u_visc_damp + eval_gravity(pos_u).x * u_dt;
 
@@ -121,6 +121,19 @@ void main()
             }
         }
         u = clamp(u, -u_max_speed, u_max_speed);
+    } else if (phiL > 0.004 || phiC > 0.004) {
+        /* Isolated mist/droplet face: only apply gentle gravity when NOT adjacent to a
+         * pressure-active liquid cell (>0.25), preventing unprojected jets on calm surfaces. */
+        float nMax = max(max(texelFetch(u_tex_dens, pR, 0).r,
+                             texelFetch(u_tex_dens, ivec2(max(pL.x - 1, 0), p.y), 0).r),
+                         max(max(phiU, texelFetch(u_tex_dens, pD, 0).r),
+                             max(texelFetch(u_tex_dens, ivec2(pL.x, pU.y), 0).r,
+                                 texelFetch(u_tex_dens, ivec2(pL.x, pD.y), 0).r)));
+        if (nMax <= 0.25) {
+            vec2 pos_u = vec2(float(p.x), float(p.y) + 0.5);
+            float mist_cap = u_max_speed * 0.22;
+            u = clamp(u * u_visc_damp + eval_gravity(pos_u).x * u_dt, -mist_cap, mist_cap);
+        }
     } else {
         u = 0.0;
     }
@@ -137,7 +150,7 @@ void main()
         } else {
             v = 0.0;
         }
-    } else if (phiU > 0.004 || phiC > 0.004) {
+    } else if (phiU > 0.25 || phiC > 0.25) {
         vec2 pos_v = vec2(float(p.x) + 0.5, float(p.y));
         v = v * u_visc_damp + eval_gravity(pos_v).y * u_dt;
 
@@ -173,6 +186,19 @@ void main()
             }
         }
         v = clamp(v, -u_max_speed, u_max_speed);
+    } else if (phiU > 0.004 || phiC > 0.004) {
+        /* Isolated mist/droplet face: only apply gentle gravity when NOT adjacent to a
+         * pressure-active liquid cell (>0.25), preventing unprojected jets on calm surfaces. */
+        float nMax = max(max(texelFetch(u_tex_dens, pD, 0).r,
+                             texelFetch(u_tex_dens, ivec2(p.x, max(pU.y - 1, 0)), 0).r),
+                         max(max(phiL, texelFetch(u_tex_dens, pR, 0).r),
+                             max(texelFetch(u_tex_dens, ivec2(pL.x, pU.y), 0).r,
+                                 texelFetch(u_tex_dens, ivec2(pR.x, pU.y), 0).r)));
+        if (nMax <= 0.25) {
+            vec2 pos_v = vec2(float(p.x) + 0.5, float(p.y));
+            float mist_cap = u_max_speed * 0.22;
+            v = clamp(v * u_visc_damp + eval_gravity(pos_v).y * u_dt, -mist_cap, mist_cap);
+        }
     } else {
         v = 0.0;
     }

@@ -934,7 +934,7 @@ static void run_mg_vcycle(GpuPassCtx *ctx, FluidGpuSolver *gpu, bool warmup)
 
     /* Downward leg: pre-smooth & restrict residual to coarser levels (zero_init skips clear passes!) */
     for (int l = 0; l < n_lvls - 1; l++) {
-        run_mg_smooth(ctx, gpu, l, pre_iters, 0.80f, 0, l > 0);
+        run_mg_smooth(ctx, gpu, l, pre_iters, 0.75f, 0, l > 0);
 
         const float f_sz[2] = { (float)gpu->mg_w[l], (float)gpu->mg_h[l] };
         const float c_sz[2] = { (float)gpu->mg_w[l + 1], (float)gpu->mg_h[l + 1] };
@@ -966,7 +966,9 @@ static void run_mg_vcycle(GpuPassCtx *ctx, FluidGpuSolver *gpu, bool warmup)
                       gpu->mg_rhs_rt[l].texture.id, 0);
         gpu->mg_p_slot[l] = dst;
 
-        run_mg_smooth(ctx, gpu, l, (l == 0 || warmup) ? 2 : 1, 0.80f, (l == 0) ? 1 : 0, false);
+        /* Keep lcp = 0: wall-only p>=0 clamping creates artificial pressure cliffs against
+         * negative dynamic pressure along walls, tearing open wall voids during sloshes. */
+        run_mg_smooth(ctx, gpu, l, (l == 0 || warmup) ? 2 : 1, 0.75f, 0, false);
     }
 }
 
@@ -1237,7 +1239,11 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
 
     /* 7. Conservative 1D TVD Superbee Flux-Form density advection (exact mass conservation!) */
     {
-        const int substeps = (dt > 0.006f) ? 2 : 1;
+        /* Scale substeps with grid speed so EXTREME grids never exceed the 0.82 TVD CFL limit */
+        int substeps = (int)ceilf((max_speed * 0.55f * dt) / 0.75f);
+        if (substeps < 2 && dt > 0.006f) substeps = 2;
+        if (substeps < 1) substeps = 1;
+        if (substeps > 4) substeps = 4;
         const float sub_dt = dt / (float)substeps;
         gpu_pass_shader(&ctx, gpu->sh_advect_dens.id);
         set_u_float(gpu->loc_advect_dens.dt, sub_dt);
@@ -1268,11 +1274,12 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
         }
     }
 
-    /* 8. Conservative Olsson-Kreiss interface sharpening (keeps crisp liquid surface, zero mass loss) */
+    /* 8. Conservative Olsson-Kreiss interface sharpening (keeps crisp liquid surface, zero mass loss).
+     * u_eps >= 0.50 is strictly required so bulk water dips (phi < 1) never anti-diffuse into voids. */
     {
         gpu_pass_shader(&ctx, gpu->sh_sharpen.id);
         set_u_float(gpu->loc_sharpen.gamma, 0.14f);
-        set_u_float(gpu->loc_sharpen.eps, 0.34f);
+        set_u_float(gpu->loc_sharpen.eps, 0.62f);
 
         const int src = gpu->dens_slot;
         const int dst = 1 - src;
