@@ -212,28 +212,6 @@
     showRenderError();
   }
 
-  /* Enforce low-overhead WebGL2 context attributes for 2D ASCII rendering:
-   * opaque backbuffer (skips DOM alpha-blend), no MSAA resolve, no depth/stencil,
-   * discrete GPU preference on hybrid laptops/desktops, low-latency present. */
-  if (canvas && canvas.getContext) {
-    var origGetContext = canvas.getContext.bind(canvas);
-    canvas.getContext = function (type, attrs) {
-      if (type === 'webgl2' || type === 'experimental-webgl2') {
-        var fastAttrs = Object.assign({}, attrs || {}, {
-          alpha: false,
-          depth: false,
-          stencil: false,
-          antialias: false,
-          premultipliedAlpha: false,
-          preserveDrawingBuffer: false,
-          powerPreference: 'high-performance'
-        });
-        return origGetContext(type, fastAttrs) || origGetContext(type, attrs);
-      }
-      return origGetContext(type, attrs);
-    };
-  }
-
   window.Module = {
     canvas: canvas,
     noInitialRun: !webgl2Ok,
