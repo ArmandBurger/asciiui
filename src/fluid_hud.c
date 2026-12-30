@@ -736,10 +736,18 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
             const int tid = GetTouchPointId(t);
             const Vector2 tp = GetTouchPosition(t);
             int tuc = -1, tur = -1;
-            if (settings->sim_hud_toolbar &&
-                ascii_grid_screen_to_cell(ui_grid, tp, &tuc, &tur) &&
-                tur >= dock_top && tur <= dock_bot) {
-                continue;
+            if (ascii_grid_screen_to_cell(ui_grid, tp, &tuc, &tur)) {
+                if (hud->external_chrome) {
+                    if (util_cell_in_rect(tuc, tur, hud->external_top_bar) ||
+                        util_cell_in_rect(tuc, tur, hud->external_bot_bar) ||
+                        (tuc >= hud->external_bot_bar.x &&
+                         tuc < hud->external_bot_bar.x + hud->external_bot_bar.w &&
+                         tur == hud->external_bot_bar.y - 1)) {
+                        continue;
+                    }
+                } else if (settings->sim_hud_toolbar && tur >= dock_top && tur <= dock_bot) {
+                    continue;
+                }
             }
             const float nx_t = (tp.x - canvas_grid->origin_x) / ((float)canvas_grid->cols * canvas_grid->cell_w);
             const float ny_t = (tp.y - canvas_grid->origin_y) / ((float)canvas_grid->rows * canvas_grid->cell_h);
@@ -801,9 +809,9 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
 
     /* Extend top edge of compact touch dock slightly upward for forgiving thumb taps */
     const float dock_top_px = ui_grid->origin_y + ((float)dock_top - (hud_is_compact(ui_grid) ? 0.35f : 0.0f)) * ui_grid->cell_h;
-    const bool in_dock_pad = (settings->sim_hud_toolbar && on_ui_grid &&
+    const bool in_dock_pad = (!hud->external_chrome && settings->sim_hud_toolbar && on_ui_grid &&
                               mpos.y >= dock_top_px && ui_mr <= dock_bot);
-    const bool on_hud = (settings->sim_hud_toolbar && on_ui_grid &&
+    const bool on_hud = (!hud->external_chrome && settings->sim_hud_toolbar && on_ui_grid &&
                          ((ui_mr >= dock_top && ui_mr <= dock_bot) || in_dock_pad));
     const bool mouse_on_canvas = (!on_hud && !hero_prompt_hovered &&
                                   norm_x >= 0.0f && norm_x <= 1.0f &&
@@ -812,7 +820,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
     handle_letter_typing(hud, sim, gx, gy, mouse_on_canvas);
     handle_keyboard_shortcuts(hud, sim, settings, dt);
 
-    if (on_ui_grid && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    if (!hud->external_chrome && on_ui_grid && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         const int click_row = (in_dock_pad && ui_mr < dock_top) ? dock_top : ui_mr;
         if (handle_toolbar_click(hud, sim, settings, ui_grid, ui_mc, click_row)) {
             hud->prev_mouse_valid = false;

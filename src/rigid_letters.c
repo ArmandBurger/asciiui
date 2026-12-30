@@ -169,9 +169,9 @@ static void configure_letter_mass(RigidLetter *b)
 static inline float letter_base_unit(int sim_nx, int sim_ny)
 {
     /* Keep identical desktop proportions at ~2:1 aspect while keeping portrait
-     * letters bold, readable, and touch-friendly without clipping horizontally. */
+     * letters bold, wide enough for full 5-col detail, and crisp on mobile. */
     const float by_h = (float)sim_ny / 68.0f;
-    const float by_w = (float)sim_nx / 64.0f;
+    const float by_w = (float)sim_nx / 54.0f;
     return fmaxf(0.65f, fminf(by_h, by_w));
 }
 
@@ -319,8 +319,8 @@ static void spawn_single_word_row(RigidLetterWorld *world, const char *word, int
     }
 
     const float px = base_unit * (0.62f + 0.44f * (float)use_scale);
-    float pitch = 6.4f * px;
-    const float max_span = fmaxf(4.0f, (float)sim_nx * 0.84f - 5.0f * px);
+    float pitch = 6.2f * px;
+    const float max_span = fmaxf(4.0f, (float)sim_nx * 0.88f - 5.0f * px);
     if (len > 1 && pitch * (float)(len - 1) > max_span) {
         pitch = max_span / (float)(len - 1);
     }
@@ -339,29 +339,8 @@ void rigid_world_spawn_word(RigidLetterWorld *world, const char *word, int scale
                             int sim_nx, int sim_ny, bool is_hero, bool float_tethered)
 {
     if (!world || !word || word[0] == '\0') return;
-
-    /* On portrait / narrow viewports, stack the 7-letter ASCIIUI hero wordmark
-     * onto two balanced rows ("ASCII" over "UI") so letters stay crisp & tappable. */
-    if (is_hero && strcmp(word, "ASCIIUI") == 0 && (float)sim_nx < (float)sim_ny * 1.05f) {
-        const float base_unit = letter_base_unit(sim_nx, sim_ny);
-        /* Match the row offset to the actual fitted scale of "ASCII" */
-        int fit_s = clampi_r(scale, FLUID_LETTER_MIN_SCALE, FLUID_LETTER_MAX_SCALE);
-        while (fit_s > FLUID_LETTER_MIN_SCALE) {
-            const float px_t = base_unit * (0.62f + 0.44f * (float)fit_s);
-            if ((5.0f * 6.2f - 1.2f) * px_t <= (float)sim_nx * 0.84f) break;
-            fit_s--;
-        }
-        const float px = base_unit * (0.62f + 0.44f * (float)fit_s);
-        const float row_offset = fmaxf(5.5f, 4.6f * px);
-        spawn_single_word_row(world, "ASCII", fit_s, mode,
-                              center_x, center_y - row_offset,
-                              sim_nx, sim_ny, true, float_tethered);
-        spawn_single_word_row(world, "UI", fit_s, mode,
-                              center_x, center_y + row_offset,
-                              sim_nx, sim_ny, true, float_tethered);
-        return;
-    }
-
+    /* Always keep the wordmark on a single horizontal line (never wrap/stack);
+     * spawn_single_word_row automatically fits letter scale and pitch to sim_nx. */
     spawn_single_word_row(world, word, scale, mode, center_x, center_y,
                           sim_nx, sim_ny, is_hero, float_tethered);
 }

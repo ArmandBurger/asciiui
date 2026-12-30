@@ -118,6 +118,7 @@ add_executable(asciiui
     src/fluid_render.c
     src/fluid_hud.c
     src/menu_ui.c
+    src/mobile_ui.c
     ${ASCIIUI_PLATFORM_SRC}
     ${ASCIIUI_SHADER_HDRS}
 )

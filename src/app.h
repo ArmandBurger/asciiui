@@ -9,6 +9,7 @@
 #include "fluid_render.h"
 #include "fluid_sim.h"
 #include "menu_ui.h"
+#include "mobile_ui.h"
 
 #include <stdbool.h>
 
@@ -22,6 +23,7 @@ typedef struct {
     FluidRenderState fluid_render;
     FluidHudState hud;
     MenuState menu;
+    MobileUiState mobile_ui;
 
     int last_logo_cols;
     int last_logo_rows;

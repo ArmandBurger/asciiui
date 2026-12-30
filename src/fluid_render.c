@@ -701,7 +701,6 @@ void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
                                      sim->grav_letter_idx == bi);
         const float ca = cosf(-b->angle);
         const float sa = sinf(-b->angle);
-        const float half_p = 0.56f * b->pixel_size;
 
         const int c0 = util_clamp_int((int)floorf((b->x - b->bound_r) * cols_per_sim) - 1, 0, cols - 1);
         const int c1 = util_clamp_int((int)ceilf((b->x + b->bound_r) * cols_per_sim) + 1, 0, cols - 1);
@@ -728,31 +727,70 @@ void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
             base_fg = util_lerp_color(base_fg, palette->hero_highlight, b->splash_flash * 0.85f);
         }
 
+        const float half_px = fmaxf(0.55f * b->pixel_size, 0.46f * step_x);
+        const float half_py = fmaxf(0.55f * b->pixel_size, 0.27f * step_y);
+        const bool fine_letter = (b->pixel_size < step_y * 0.92f);
+
         for (int r = r0; r <= r1; r++) {
-            const float wy = ((float)r + 0.5f) * step_y;
-            const float dy = wy - b->y;
+            /* 2x vertical half-block supersampling (▀ / ▄ / █) gives square effective
+             * pixels so horizontal bars of 5x7 glyphs never slip between canvas rows. */
+            const float wy_top = ((float)r + 0.25f) * step_y;
+            const float wy_bot = ((float)r + 0.75f) * step_y;
+            const float dy_top = wy_top - b->y;
+            const float dy_bot = wy_bot - b->y;
             const int grow = r * cols;
             for (int c = c0; c <= c1; c++) {
                 const float wx = ((float)c + 0.5f) * step_x;
                 const float dx = wx - b->x;
-                const float lx = dx * ca - dy * sa;
-                const float ly = dx * sa + dy * ca;
+                const float lx_top = dx * ca - dy_top * sa;
+                const float ly_top = dx * sa + dy_top * ca;
+                const float lx_bot = dx * ca - dy_bot * sa;
+                const float ly_bot = dx * sa + dy_bot * ca;
 
-                float min_d = 1000.0f;
+                float min_d_top = 1000.0f;
+                float min_d_bot = 1000.0f;
                 for (int k = 0; k < b->cell_count; k++) {
-                    const float ex = fabsf(lx - b->cell_lx[k]) - half_p;
-                    const float ey = fabsf(ly - b->cell_ly[k]) - half_p;
-                    const float d = fmaxf(ex, ey);
-                    if (d < min_d) min_d = d;
+                    const float cx_k = b->cell_lx[k];
+                    const float cy_k = b->cell_ly[k];
+                    const float dt = fmaxf(fabsf(lx_top - cx_k) - half_px,
+                                           fabsf(ly_top - cy_k) - half_py);
+                    if (dt < min_d_top) min_d_top = dt;
+                    const float db = fmaxf(fabsf(lx_bot - cx_k) - half_px,
+                                           fabsf(ly_bot - cy_k) - half_py);
+                    if (db < min_d_bot) min_d_bot = db;
                 }
-                if (min_d > 0.0f) continue;
 
-                const bool is_edge = (min_d > -0.28f * b->pixel_size);
-                int cp = is_edge ? edge_cp : fill_cp;
-                if (!use_unicode && !is_edge && b->mode == LETTER_BODY_FLOAT) {
-                    cp = (int)b->ch;
+                const bool hit_top = (min_d_top <= 0.0f);
+                const bool hit_bot = (min_d_bot <= 0.0f);
+                if (!hit_top && !hit_bot) continue;
+
+                int cp;
+                Color fg;
+                if (use_unicode) {
+                    if (hit_top && !hit_bot) {
+                        cp = 0x2580; /* ▀ upper half block */
+                        fg = base_fg;
+                    } else if (!hit_top && hit_bot) {
+                        cp = 0x2584; /* ▄ lower half block */
+                        fg = base_fg;
+                    } else {
+                        const float min_d = fmaxf(min_d_top, min_d_bot);
+                        const bool is_edge = (!fine_letter) && (min_d > -0.28f * b->pixel_size);
+                        cp = is_edge ? edge_cp : fill_cp;
+                        fg = is_edge ? util_lerp_color(base_fg, palette->hero_highlight, 0.35f) : base_fg;
+                    }
+                } else {
+                    const float min_d = fminf(min_d_top, min_d_bot);
+                    const bool is_edge = (min_d > -0.28f * b->pixel_size);
+                    if (hit_top && !hit_bot) {
+                        cp = (b->mode == LETTER_BODY_FLOAT) ? (int)b->ch : '^';
+                    } else if (!hit_top && hit_bot) {
+                        cp = (b->mode == LETTER_BODY_FLOAT) ? (int)b->ch : '_';
+                    } else {
+                        cp = is_edge ? edge_cp : ((b->mode == LETTER_BODY_FLOAT) ? (int)b->ch : fill_cp);
+                    }
+                    fg = is_edge ? util_lerp_color(base_fg, palette->hero_highlight, 0.35f) : base_fg;
                 }
-                Color fg = is_edge ? util_lerp_color(base_fg, palette->hero_highlight, 0.35f) : base_fg;
                 ascii_grid_set(grid, c, r, cp, fg, grid->cells[grow + c].bg, CELL_FLAG_RAISED);
             }
         }
@@ -800,9 +838,10 @@ void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
     if (preview && preview->active) {
         if (preview->tool == SIM_TOOL_LETTER) {
             const uint8_t *lrows = rigid_letter_glyph_rows(preview->letter_char);
-            const float base_unit = (float)sny / 68.0f;
+            const float base_unit = fmaxf(0.65f, fminf((float)sny / 68.0f, (float)snx / 54.0f));
             const float px = base_unit * (0.62f + 0.44f * (float)preview->letter_scale);
-            const float half_p = 0.54f * px;
+            const float half_px = fmaxf(0.54f * px, 0.46f * step_x);
+            const float half_py = fmaxf(0.54f * px, 0.27f * step_y);
             const float half_w = 3.0f * px;
             const float half_h = 4.0f * px;
 
@@ -816,23 +855,34 @@ void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
             const int gcp = use_unicode ? glyphs->shade_light : (int)preview->letter_char;
 
             for (int r = r0; r <= r1; r++) {
-                const float ly = ((float)r + 0.5f) * step_y - preview->gy;
+                const float ly_top = ((float)r + 0.25f) * step_y - preview->gy;
+                const float ly_bot = ((float)r + 0.75f) * step_y - preview->gy;
                 const int grow = r * cols;
                 for (int c = c0; c <= c1; c++) {
                     const float lx = ((float)c + 0.5f) * step_x - preview->gx;
-                    bool hit = false;
-                    for (int gr = 0; gr < 7 && !hit; gr++) {
+                    bool hit_top = false, hit_bot = false;
+                    for (int gr = 0; gr < 7 && !(hit_top && hit_bot); gr++) {
                         const float cy = ((float)gr - 3.0f) * px;
-                        if (fabsf(ly - cy) > half_p) continue;
+                        const bool y_t = (fabsf(ly_top - cy) <= half_py);
+                        const bool y_b = (fabsf(ly_bot - cy) <= half_py);
+                        if (!y_t && !y_b) continue;
                         const uint8_t bits = lrows[gr];
                         for (int gc = 0; gc < 5; gc++) {
                             if ((bits & (1u << (4 - gc))) == 0) continue;
                             const float cx = ((float)gc - 2.0f) * px;
-                            if (fabsf(lx - cx) <= half_p) { hit = true; break; }
+                            if (fabsf(lx - cx) <= half_px) {
+                                if (y_t) hit_top = true;
+                                if (y_b) hit_bot = true;
+                                break;
+                            }
                         }
                     }
-                    if (hit) {
-                        ascii_grid_set(grid, c, r, gcp, ghost_fg, grid->cells[grow + c].bg, CELL_FLAG_NONE);
+                    if (hit_top || hit_bot) {
+                        int cp = gcp;
+                        if (use_unicode && hit_top != hit_bot) {
+                            cp = hit_top ? 0x2580 : 0x2584;
+                        }
+                        ascii_grid_set(grid, c, r, cp, ghost_fg, grid->cells[grow + c].bg, CELL_FLAG_NONE);
                     }
                 }
             }

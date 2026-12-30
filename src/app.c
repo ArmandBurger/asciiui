@@ -214,10 +214,15 @@ static void compose_and_render(App *app, float dt, double time_sec)
         app->last_synced_theme = app->settings.theme;
     }
 
+    const bool use_mobile_ui = mobile_ui_is_active(GetScreenWidth(), &app->ui_grid);
+    const float menu_open_p = use_mobile_ui
+        ? util_clamp01(app->mobile_ui.sheet_progress)
+        : app->menu.open_progress;
+
     Color clear_color = BLANK;
     Color grid_bg = BLANK;
     float dot_opacity = 0.0f;
-    platform_compute_backdrop(app->settings.backdrop_mode, app->menu.open_progress,
+    platform_compute_backdrop(app->settings.backdrop_mode, menu_open_p,
                               palette->scrim_bg, palette->shadow,
                               &clear_color, &grid_bg, &dot_opacity);
 
@@ -252,19 +257,24 @@ static void compose_and_render(App *app, float dt, double time_sec)
                              &app->settings, palette, glyphs, &app->hud.preview, dt);
     }
 
-    /* Pass 2: Static-size UI layer (hero wordmark, HUD toolbar, floating menu) */
+    /* Pass 2: Static-size UI layer (responsive mobile touch UI vs wide desktop HUD + overlay) */
     ascii_grid_clear(&app->ui_grid, BLANK);
 
-    const float hero_dim = util_ease_out_cubic(app->menu.open_progress);
-    app->menu.last_hero_prompt = ascii_art_draw_hero(&app->ui_grid, &app->settings, palette, glyphs,
-                                                     time_sec, app->menu.hero_prompt_hovered, hero_dim);
+    if (use_mobile_ui) {
+        mobile_ui_draw(&app->mobile_ui, &app->ui_grid, &app->menu, &app->hud, &app->sim,
+                       &app->settings, palette, glyphs, GetFPS(), using_gpu, time_sec);
+    } else {
+        const float hero_dim = util_ease_out_cubic(app->menu.open_progress);
+        app->menu.last_hero_prompt = ascii_art_draw_hero(&app->ui_grid, &app->settings, palette, glyphs,
+                                                         time_sec, app->menu.hero_prompt_hovered, hero_dim);
 
-    if (app->menu.screen == MENU_CLOSED) {
-        fluid_hud_draw(&app->hud, &app->ui_grid, &app->sim, &app->settings, palette, glyphs,
-                       GetFPS(), app->last_rend_ms, using_gpu);
+        if (app->menu.screen == MENU_CLOSED) {
+            fluid_hud_draw(&app->hud, &app->ui_grid, &app->sim, &app->settings, palette, glyphs,
+                           GetFPS(), app->last_rend_ms, using_gpu);
+        }
+
+        menu_ui_draw(&app->menu, &app->ui_grid, &app->settings, palette, glyphs, time_sec);
     }
-
-    menu_ui_draw(&app->menu, &app->ui_grid, &app->settings, palette, glyphs, time_sec);
 
     const int shadow_px = shadow_depth_pixels(app->settings.shadow_depth);
     BeginDrawing();
@@ -314,6 +324,7 @@ bool app_init(App *app)
     fluid_render_init(&app->fluid_render);
     fluid_hud_init(&app->hud);
     menu_ui_init(&app->menu);
+    mobile_ui_init(&app->mobile_ui);
     app->menu.gpu_solver_available = (app->gpu_sim.ready && app->renderer.fluid_gpu_ready);
     app->last_solver_mode = app->settings.sim_solver;
     app->last_viz_mode = app->settings.sim_viz;
@@ -405,10 +416,32 @@ void app_frame(void *ctx)
         return;
     }
 
-    menu_ui_update(&app->menu, &app->settings, &app->ui_grid, dt);
-    fluid_hud_handle_input(&app->hud, &app->sim, &app->settings,
-                           &app->canvas_grid, &app->ui_grid,
-                           app->menu.screen != MENU_CLOSED, app->menu.hero_prompt_hovered, dt);
+    const bool use_mobile_ui = mobile_ui_is_active(GetScreenWidth(), &app->ui_grid);
+    app->hud.external_chrome = use_mobile_ui;
+    if (use_mobile_ui) {
+        if (app->menu.screen != MENU_CLOSED) {
+            app->menu.screen = MENU_CLOSED;
+            app->menu.open_progress = 0.0f;
+        }
+        mobile_ui_update(&app->mobile_ui, &app->menu, &app->hud, &app->sim,
+                         &app->settings, &app->ui_grid, dt);
+        app->hud.external_top_bar = app->mobile_ui.top_bar_rect;
+        app->hud.external_bot_bar = app->mobile_ui.bot_bar_rect;
+        fluid_hud_handle_input(&app->hud, &app->sim, &app->settings,
+                               &app->canvas_grid, &app->ui_grid,
+                               app->mobile_ui.sheet_blocking,
+                               app->mobile_ui.pointer_over_ui, dt);
+    } else {
+        if (app->mobile_ui.sheet_open || app->mobile_ui.sheet_progress > 0.0f) {
+            app->mobile_ui.sheet_open = false;
+            app->mobile_ui.sheet_progress = 0.0f;
+            app->mobile_ui.sheet_vel = 0.0f;
+        }
+        menu_ui_update(&app->menu, &app->settings, &app->ui_grid, dt);
+        fluid_hud_handle_input(&app->hud, &app->sim, &app->settings,
+                               &app->canvas_grid, &app->ui_grid,
+                               app->menu.screen != MENU_CLOSED, app->menu.hero_prompt_hovered, dt);
+    }
 
     process_requests(app);
 

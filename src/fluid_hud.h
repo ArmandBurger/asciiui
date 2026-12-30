@@ -6,6 +6,7 @@
 #include "fluid_sim.h"
 #include "platform.h"
 #include "theme.h"
+#include "util.h"
 
 #include <stdbool.h>
 
@@ -48,6 +49,11 @@ typedef struct {
     bool request_preset_reload;
     bool request_clear_walls;
     bool settings_changed;
+
+    /* When mobile_ui owns the top/bottom floating chrome, skip legacy HUD bar hit-testing */
+    bool external_chrome;
+    CellRect external_top_bar;
+    CellRect external_bot_bar;
 } FluidHudState;
 
 void fluid_hud_init(FluidHudState *hud);
