@@ -439,10 +439,10 @@ int rigid_world_pick(const RigidLetterWorld *world, float gx, float gy, float ex
     return best;
 }
 
-bool rigid_world_grab_begin(RigidLetterWorld *world, float gx, float gy)
+bool rigid_world_grab_begin_ex(RigidLetterWorld *world, float gx, float gy, float extra_radius)
 {
     if (!world) return false;
-    const int idx = rigid_world_pick(world, gx, gy, 1.2f);
+    const int idx = rigid_world_pick(world, gx, gy, extra_radius);
     if (idx < 0) return false;
 
     RigidLetter *b = &world->items[idx];
@@ -472,6 +472,11 @@ bool rigid_world_grab_begin(RigidLetterWorld *world, float gx, float gy)
     world->grab_target_y = gy;
     world->grab_active = true;
     return true;
+}
+
+bool rigid_world_grab_begin(RigidLetterWorld *world, float gx, float gy)
+{
+    return rigid_world_grab_begin_ex(world, gx, gy, 1.2f);
 }
 
 void rigid_world_grab_move(RigidLetterWorld *world, float gx, float gy)

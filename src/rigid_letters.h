@@ -108,6 +108,7 @@ typedef struct {
 /* Hit testing & grab/throw interaction */
 int rigid_world_pick(const RigidLetterWorld *world, float gx, float gy, float extra_radius);
 bool rigid_world_grab_begin(RigidLetterWorld *world, float gx, float gy);
+bool rigid_world_grab_begin_ex(RigidLetterWorld *world, float gx, float gy, float extra_radius);
 void rigid_world_grab_move(RigidLetterWorld *world, float gx, float gy);
 void rigid_world_grab_end(RigidLetterWorld *world);
 

@@ -108,6 +108,11 @@ typedef struct {
 /* Returns true when the mobile/narrow touch-first ASCII UI should be active. */
 bool mobile_ui_is_active(int win_w, const AsciiGrid *ui_grid);
 
+/* Computes the unobstructed simulation tank rectangle cleanly between the top and bottom bars. */
+void mobile_ui_get_canvas_rect(const AsciiGrid *ui_grid, const AppSettings *settings,
+                               int win_w, int win_h,
+                               float *out_x, float *out_y, float *out_w, float *out_h);
+
 void mobile_ui_init(MobileUiState *ui);
 
 /* Returns true if a screen-space point hits the top/bottom floating chrome or open sheet. */

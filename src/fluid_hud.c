@@ -739,10 +739,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
             if (ascii_grid_screen_to_cell(ui_grid, tp, &tuc, &tur)) {
                 if (hud->external_chrome) {
                     if (util_cell_in_rect(tuc, tur, hud->external_top_bar) ||
-                        util_cell_in_rect(tuc, tur, hud->external_bot_bar) ||
-                        (tuc >= hud->external_bot_bar.x &&
-                         tuc < hud->external_bot_bar.x + hud->external_bot_bar.w &&
-                         tur == hud->external_bot_bar.y - 1)) {
+                        util_cell_in_rect(tuc, tur, hud->external_bot_bar)) {
                         continue;
                     }
                 } else if (settings->sim_hud_toolbar && tur >= dock_top && tur <= dock_bot) {
@@ -896,10 +893,11 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
     }
 
     /* Discrete press actions for grabbing, spawning letters, flow nodes & gravity point */
-    const float touch_pad = is_touch ? 1.2f : 0.0f;
+    const float touch_pad = (is_touch || hud->external_chrome) ? 2.4f : 0.0f;
+    const float grab_rad = 1.2f + touch_pad;
     if (lpressed) {
         if (hud->active_tool == SIM_TOOL_STIR) {
-            if (rigid_world_grab_begin(&sim->letters, gx, gy)) {
+            if (rigid_world_grab_begin_ex(&sim->letters, gx, gy, grab_rad)) {
                 hud->prev_gx = gx;
                 hud->prev_gy = gy;
                 hud->prev_mouse_valid = true;
@@ -907,7 +905,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
             }
         } else if (hud->active_tool == SIM_TOOL_LETTER) {
             const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
-            if (!shift && rigid_world_grab_begin(&sim->letters, gx, gy)) {
+            if (!shift && rigid_world_grab_begin_ex(&sim->letters, gx, gy, grab_rad)) {
                 hud->prev_gx = gx;
                 hud->prev_gy = gy;
                 hud->prev_mouse_valid = true;
@@ -948,7 +946,7 @@ void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *sett
                     /* Drag pinned / static hero gravity letter smoothly without releasing it */
                     hud->dragging_pinned_letter = hit;
                 } else {
-                    rigid_world_grab_begin(&sim->letters, gx, gy);
+                    rigid_world_grab_begin_ex(&sim->letters, gx, gy, grab_rad);
                 }
             } else {
                 fluid_sim_set_gravity_point(sim, gx, gy);

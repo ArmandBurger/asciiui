@@ -31,12 +31,15 @@ void ascii_grid_free(AsciiGrid *grid)
     memset(grid, 0, sizeof(*grid));
 }
 
-bool ascii_grid_resize(AsciiGrid *grid, int screen_w, int screen_h, float cell_w, float cell_h)
+bool ascii_grid_resize_rect(AsciiGrid *grid, float area_x, float area_y,
+                            float area_w, float area_h, float cell_w, float cell_h)
 {
     if (!grid || cell_w < 1.0f || cell_h < 1.0f) return false;
+    if (area_w < cell_w) area_w = cell_w;
+    if (area_h < cell_h) area_h = cell_h;
 
-    int cols = (int)floorf((float)screen_w / cell_w);
-    int rows = (int)floorf((float)screen_h / cell_h);
+    int cols = (int)floorf(area_w / cell_w);
+    int rows = (int)floorf(area_h / cell_h);
     if (cols < 1) cols = 1;
     if (rows < 1) rows = 1;
 
@@ -52,9 +55,14 @@ bool ascii_grid_resize(AsciiGrid *grid, int screen_w, int screen_h, float cell_w
     grid->rows = rows;
     grid->cell_w = cell_w;
     grid->cell_h = cell_h;
-    grid->origin_x = floorf(((float)screen_w - (float)cols * cell_w) * 0.5f);
-    grid->origin_y = floorf(((float)screen_h - (float)rows * cell_h) * 0.5f);
+    grid->origin_x = area_x + floorf((area_w - (float)cols * cell_w) * 0.5f);
+    grid->origin_y = area_y + floorf((area_h - (float)rows * cell_h) * 0.5f);
     return true;
+}
+
+bool ascii_grid_resize(AsciiGrid *grid, int screen_w, int screen_h, float cell_w, float cell_h)
+{
+    return ascii_grid_resize_rect(grid, 0.0f, 0.0f, (float)screen_w, (float)screen_h, cell_w, cell_h);
 }
 
 void ascii_grid_clear(AsciiGrid *grid, Color bg)

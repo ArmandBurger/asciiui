@@ -331,14 +331,19 @@ static void refresh_buoyancy_probe(FluidGpuSolver *gpu, bool force_sync)
 {
     if (!gpu || gpu->probe_rt.id == 0 || gpu->out_raw_rt.id == 0) return;
 
-    /* Hardware GL_LINEAR downsample of out_raw_rt into tiny 48x24 probe_rt */
+    /* Hardware GL_LINEAR downsample of out_raw_rt into tiny 48x24 probe_rt.
+     * Flush before re-enabling blend (out_raw_rt.a is foam=0 in calm water!), and use
+     * negative src height to counteract BeginTextureMode's Y-inversion so GL row 0
+     * matches sim row 0 (top air) and row H-1 matches bottom water. */
     BeginTextureMode(gpu->probe_rt);
+    rlDrawRenderBatchActive();
     rlDisableColorBlend();
     DrawTexturePro(gpu->out_raw_rt.texture,
                    (Rectangle){ 0.0f, 0.0f, (float)gpu->out_raw_rt.texture.width,
-                                (float)gpu->out_raw_rt.texture.height },
+                                -(float)gpu->out_raw_rt.texture.height },
                    (Rectangle){ 0.0f, 0.0f, (float)FLUID_GPU_PROBE_W, (float)FLUID_GPU_PROBE_H },
                    (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
+    rlDrawRenderBatchActive();
     rlEnableColorBlend();
     EndTextureMode();
 

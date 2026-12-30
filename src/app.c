@@ -35,11 +35,16 @@ static float compute_effective_canvas_scale(int win_w, int win_h, float glyph_as
     return fminf((float)user_scale, auto_cap);
 }
 
-static float current_viewport_aspect(void)
+static float current_viewport_aspect(const App *app)
 {
     const int w = GetScreenWidth();
     const int h = GetScreenHeight();
     if (h <= 0) return 2.0f;
+    if (app && mobile_ui_is_active(w, &app->ui_grid) && app->ui_grid.rows > 0) {
+        float cx = 0.0f, cy = 0.0f, cw = (float)w, ch = (float)h;
+        mobile_ui_get_canvas_rect(&app->ui_grid, &app->settings, w, h, &cx, &cy, &cw, &ch);
+        if (ch > 1.0f) return cw / ch;
+    }
     return (float)w / (float)h;
 }
 
@@ -70,7 +75,7 @@ static inline bool app_using_gpu_solver(const App *app)
 static void reconfigure_sim(App *app)
 {
     fluid_sim_reconfigure_aspect(&app->sim, app->settings.sim_quality,
-                                 app->settings.sim_preset, current_viewport_aspect());
+                                 app->settings.sim_preset, current_viewport_aspect(app));
     fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
     fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
     if (app_using_gpu_solver(app)) {
@@ -93,8 +98,20 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
         app->pending_aspect_sync = true;
     }
 
+    app->ui_cell_scale = compute_ui_cell_scale(win_w, win_h, app->renderer.glyph_aspect);
+    const float ui_cell_h = app->ui_cell_scale;
+    const float ui_cell_w = fmaxf(6.0f, roundf(ui_cell_h * app->renderer.glyph_aspect));
+    ascii_grid_resize(&app->ui_grid, win_w, win_h, ui_cell_w, ui_cell_h);
+
+    float canvas_x = 0.0f, canvas_y = 0.0f;
+    float canvas_w = (float)win_w, canvas_h = (float)win_h;
+    if (mobile_ui_is_active(win_w, &app->ui_grid)) {
+        mobile_ui_get_canvas_rect(&app->ui_grid, &app->settings, win_w, win_h,
+                                  &canvas_x, &canvas_y, &canvas_w, &canvas_h);
+    }
+
     const float target_scale = compute_effective_canvas_scale(
-        win_w, win_h, app->renderer.glyph_aspect, app->settings.cell_scale);
+        (int)canvas_w, (int)canvas_h, app->renderer.glyph_aspect, app->settings.cell_scale);
     if (app->settings.animations) {
         const float ease = 1.0f - expf(-dt * 18.0f);
         app->display_cell_scale += (target_scale - app->display_cell_scale) * ease;
@@ -109,18 +126,13 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
     const float raw_cell_w = cell_h * app->renderer.glyph_aspect;
     const float cell_w = fmaxf(6.0f, (app->display_cell_scale == target_scale)
                                      ? roundf(raw_cell_w) : raw_cell_w);
-    ascii_grid_resize(&app->canvas_grid, win_w, win_h, cell_w, cell_h);
-
-    app->ui_cell_scale = compute_ui_cell_scale(win_w, win_h, app->renderer.glyph_aspect);
-    const float ui_cell_h = app->ui_cell_scale;
-    const float ui_cell_w = fmaxf(6.0f, roundf(ui_cell_h * app->renderer.glyph_aspect));
-    ascii_grid_resize(&app->ui_grid, win_w, win_h, ui_cell_w, ui_cell_h);
+    ascii_grid_resize_rect(&app->canvas_grid, canvas_x, canvas_y, canvas_w, canvas_h, cell_w, cell_h);
 
     /* Debounced dynamic MAC aspect-ratio adaptation after viewport resize settles */
     if (app->pending_aspect_sync && app->preset_loaded && (time_sec - app->last_resize_time) > 0.25) {
         app->pending_aspect_sync = false;
         int want_nx = 0, want_ny = 0;
-        fluid_sim_compute_dims(app->settings.sim_quality, current_viewport_aspect(),
+        fluid_sim_compute_dims(app->settings.sim_quality, current_viewport_aspect(app),
                                &want_nx, &want_ny, NULL);
         if (want_nx != app->sim.nx || want_ny != app->sim.ny) {
             reconfigure_sim(app);
@@ -316,7 +328,15 @@ bool app_init(App *app)
         fluid_gpu_init(&app->gpu_sim);
     }
 
-    if (!fluid_sim_init_aspect(&app->sim, app->settings.sim_quality, current_viewport_aspect())) {
+    /* Size ui_grid first so mobile_ui_get_canvas_rect yields the exact initial tank aspect */
+    app->last_win_w = GetScreenWidth();
+    app->last_win_h = GetScreenHeight();
+    app->ui_cell_scale = compute_ui_cell_scale(app->last_win_w, app->last_win_h,
+                                               app->renderer.glyph_aspect);
+    const float init_ui_w = fmaxf(6.0f, roundf(app->ui_cell_scale * app->renderer.glyph_aspect));
+    ascii_grid_resize(&app->ui_grid, app->last_win_w, app->last_win_h, init_ui_w, app->ui_cell_scale);
+
+    if (!fluid_sim_init_aspect(&app->sim, app->settings.sim_quality, current_viewport_aspect(app))) {
         return false;
     }
     fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);

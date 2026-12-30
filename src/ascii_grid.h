@@ -33,6 +33,8 @@ typedef struct {
 void ascii_grid_init(AsciiGrid *grid);
 void ascii_grid_free(AsciiGrid *grid);
 bool ascii_grid_resize(AsciiGrid *grid, int screen_w, int screen_h, float cell_w, float cell_h);
+bool ascii_grid_resize_rect(AsciiGrid *grid, float area_x, float area_y,
+                            float area_w, float area_h, float cell_w, float cell_h);
 void ascii_grid_clear(AsciiGrid *grid, Color bg);
 
 void ascii_grid_set(AsciiGrid *grid, int col, int row, int codepoint, Color fg, Color bg, uint8_t flags);

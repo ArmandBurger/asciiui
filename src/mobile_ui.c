@@ -893,6 +893,43 @@ void mobile_ui_init(MobileUiState *ui)
     ui->initialized = true;
 }
 
+void mobile_ui_get_canvas_rect(const AsciiGrid *ui_grid, const AppSettings *settings,
+                               int win_w, int win_h,
+                               float *out_x, float *out_y, float *out_w, float *out_h)
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = (float)win_w;
+    float h = (float)win_h;
+
+    if (ui_grid && ui_grid->rows > 10 && ui_grid->cell_h > 1.0f) {
+        int safe_top_px = 0, safe_bot_px = 0;
+        platform_get_safe_insets(&safe_top_px, &safe_bot_px, NULL, NULL);
+        const int safe_top_r = (int)ceilf((float)safe_top_px / ui_grid->cell_h);
+        const int safe_bot_r = (int)ceilf((float)safe_bot_px / ui_grid->cell_h);
+
+        const int base_top = (ui_grid->rows >= 14) ? (1 + util_clamp_int(safe_top_r, 0, 4)) : 0;
+        const int bot_margin = (ui_grid->rows >= 14) ? (1 + util_clamp_int(safe_bot_r, 0, 4)) : 0;
+        const bool show_bot = (!settings || settings->sim_hud_toolbar);
+        const int base_bot = show_bot ? (ui_grid->rows - bot_margin - 3) : ui_grid->rows;
+
+        const bool use_rails = ((base_bot - (base_top + 3)) >= 10);
+        const int tank_top_r = base_top + 3 + (use_rails ? 1 : 0);
+        const int tank_bot_r = base_bot - ((show_bot && use_rails) ? 1 : 0);
+
+        if (tank_bot_r > tank_top_r + 4) {
+            y = ui_grid->origin_y + (float)tank_top_r * ui_grid->cell_h;
+            const float y1 = ui_grid->origin_y + (float)tank_bot_r * ui_grid->cell_h;
+            h = fmaxf(ui_grid->cell_h * 4.0f, y1 - y);
+        }
+    }
+
+    if (out_x) *out_x = x;
+    if (out_y) *out_y = y;
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+}
+
 bool mobile_ui_point_in_chrome(const MobileUiState *ui, const AsciiGrid *grid, Vector2 pos)
 {
     if (!ui || !grid) return false;
@@ -901,11 +938,6 @@ bool mobile_ui_point_in_chrome(const MobileUiState *ui, const AsciiGrid *grid, V
     if (!ascii_grid_screen_to_cell(grid, pos, &col, &row)) return false;
     if (util_cell_in_rect(col, row, ui->top_bar_rect)) return true;
     if (util_cell_in_rect(col, row, ui->bot_bar_rect)) return true;
-    /* Slight forgiving touch cushion above bottom bar */
-    if (col >= ui->bot_bar_rect.x && col < ui->bot_bar_rect.x + ui->bot_bar_rect.w &&
-        row == ui->bot_bar_rect.y - 1) {
-        return true;
-    }
     return false;
 }
 
@@ -1629,6 +1661,24 @@ void mobile_ui_draw(MobileUiState *ui, AsciiGrid *grid, const MenuState *menu,
     draw_tile_btn(grid, ui, settings, palette, MHIT_TOP_PAUSE,
                   L.bar_x + L.bar_w - 6, L.top_y, 5, 3, pause_lbl,
                   settings->sim_paused, 1.0f, pause_breathe);
+
+    /* Subtle tank boundary rails separating chrome bars from the unobstructed play area */
+    {
+        const int base_bot = settings->sim_hud_toolbar ? (grid->rows - L.bot_margin - 3) : grid->rows;
+        const int top_rail_y = L.top_y + 3;
+        const int bot_rail_y = base_bot - 1;
+        if (base_bot - top_rail_y >= 10) {
+            const int rail_cp = use_unicode ? 0x2500 : '-';
+            const Color rail_fg = util_scale_alpha(palette->border, 0.55f);
+            if (top_rail_y >= 0 && top_rail_y < grid->rows) {
+                ascii_grid_draw_hline(grid, 0, top_rail_y, grid->cols, rail_cp, rail_fg, BLANK, CELL_FLAG_NONE);
+            }
+            if (settings->sim_hud_toolbar && bot_rail_y > top_rail_y &&
+                bot_rail_y < grid->rows && ui->sheet_progress < 0.05f) {
+                ascii_grid_draw_hline(grid, 0, bot_rail_y, grid->cols, rail_cp, rail_fg, BLANK, CELL_FLAG_NONE);
+            }
+        }
+    }
 
     /* 2. Bottom Floating 3-Row Pill Bar (slides smoothly down as sheet opens) */
     if (L.bot_y < grid->rows && settings->sim_hud_toolbar) {
