@@ -3,7 +3,7 @@
 
 #include "ascii_grid.h"
 #include "config.h"
-#include "fluid_sim.h"
+#include "fluid_world.h"
 #include "raylib.h"
 #include "theme.h"
 
@@ -140,7 +140,7 @@ void ascii_renderer_free(AsciiRenderer *renderer);
 void ascii_renderer_reset_fluid_ema(AsciiRenderer *renderer);
 
 /* Upload raw CPU sim field and update GPU 16-bit temporal EMA FBO (call BEFORE BeginDrawing) */
-void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidSim *sim,
+void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidWorld *sim,
                                   int grid_cols, int grid_rows,
                                   const AppSettings *settings, float dt);
 

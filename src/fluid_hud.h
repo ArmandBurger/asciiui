@@ -3,7 +3,7 @@
 
 #include "ascii_grid.h"
 #include "fluid_render.h"
-#include "fluid_sim.h"
+#include "fluid_world.h"
 #include "platform.h"
 #include "theme.h"
 #include "util.h"
@@ -28,7 +28,7 @@ typedef struct {
     char letter_char;
     int letter_scale;
     LetterBodyMode letter_mode;
-    FlowNodeKind flow_kind;
+    AsimFlowNodeKind flow_kind;
 
     bool prev_mouse_valid;
     float prev_gx;
@@ -79,16 +79,16 @@ typedef struct {
 void fluid_hud_init(FluidHudState *hud);
 
 /* Handles keyboard shortcuts, bottom toolbar clicks (ui_grid), and mouse stir/wall/pour (canvas_grid) */
-void fluid_hud_handle_input(FluidHudState *hud, FluidSim *sim, AppSettings *settings,
+void fluid_hud_handle_input(FluidHudState *hud, FluidWorld *sim, AppSettings *settings,
                             const AsciiGrid *canvas_grid, const AsciiGrid *ui_grid,
                             bool menu_is_open, bool hero_prompt_hovered, float dt);
 
 /* Flush queued stir/pour brush strokes into the fluid solver right before a fixed physics step */
-void fluid_hud_apply_pending_brushes(FluidHudState *hud, FluidSim *sim);
+void fluid_hud_apply_pending_brushes(FluidHudState *hud, FluidWorld *sim);
 void fluid_hud_clear_pending_brushes(FluidHudState *hud);
 
 /* Renders the slim Kernel Blueprint bottom toolbar + live 280Hz telemetry strip */
-void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidSim *sim,
+void fluid_hud_draw(FluidHudState *hud, AsciiGrid *grid, const FluidWorld *sim,
                     const AppSettings *settings, const ThemePalette *palette,
                     const GlyphSet *glyphs, int current_fps, double rend_ms,
                     bool using_gpu_solver);

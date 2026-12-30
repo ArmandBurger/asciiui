@@ -4,10 +4,10 @@
 #include "ascii_grid.h"
 #include "ascii_renderer.h"
 #include "config.h"
-#include "fluid_gpu.h"
 #include "fluid_hud.h"
 #include "fluid_render.h"
-#include "fluid_sim.h"
+#include "fluid_world.h"
+#include "fluid_world_gpu.h"
 #include "menu_ui.h"
 #include "mobile_ui.h"
 
@@ -18,8 +18,8 @@ typedef struct {
     AsciiRenderer renderer;
     AsciiGrid canvas_grid; /* Fluid simulation & backdrop (scaled by settings.cell_scale) */
     AsciiGrid ui_grid;     /* Static-size UI layer: hero wordmark, HUD toolbar, menu overlay */
-    FluidSim sim;
-    FluidGpuSolver gpu_sim;
+    FluidWorld sim;
+    FluidWorldGpu gpu_sim;
     FluidRenderState fluid_render;
     FluidHudState hud;
     MenuState menu;

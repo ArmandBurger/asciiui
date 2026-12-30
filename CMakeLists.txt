@@ -19,6 +19,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Build raylib 6.2 submodule without examples
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 
+# Build reusable asciiui_sim fluid & math library
+set(ASIM_PORTABLE ${ASCIIUI_PORTABLE} CACHE BOOL "" FORCE)
+set(ASIM_BUILD_GPU ON CACHE BOOL "" FORCE)
+add_subdirectory(libs/asciiui_sim)
+
 if(EMSCRIPTEN)
     set(PLATFORM "Web" CACHE STRING "" FORCE)
     set(OPENGL_VERSION "ES 3.0" CACHE STRING "" FORCE)
@@ -66,18 +71,6 @@ set(ASCIIUI_SHADERS
     fluid_ema
     fluid_cell
     fluid_draw
-    gpu_fluid_inject
-    gpu_fluid_forces
-    gpu_fluid_extrap
-    gpu_fluid_advect_vel
-    gpu_fluid_advect_dens
-    gpu_fluid_sharpen
-    gpu_fluid_div
-    gpu_fluid_mg_smooth
-    gpu_fluid_mg_restrict
-    gpu_fluid_mg_prolong
-    gpu_fluid_project
-    gpu_fluid_pack
 )
 
 set(ASCIIUI_SHADER_HDRS "")
@@ -112,9 +105,8 @@ add_executable(asciiui
     src/ascii_grid.c
     src/ascii_renderer.c
     src/ascii_art.c
-    src/fluid_sim.c
-    src/fluid_mgpcg.c
-    src/fluid_gpu.c
+    src/fluid_world.c
+    src/fluid_world_gpu.c
     src/rigid_letters.c
     src/fluid_render.c
     src/fluid_hud.c
@@ -126,18 +118,17 @@ add_executable(asciiui
 
 target_include_directories(asciiui PRIVATE "${GENERATED_DIR}")
 target_compile_definitions(asciiui PRIVATE ASCIIUI_VERSION="${PROJECT_VERSION}")
-target_link_libraries(asciiui PRIVATE raylib)
+target_link_libraries(asciiui PRIVATE raylib asciiui_sim::sim asciiui_sim::gpu)
 
 if(EMSCRIPTEN)
     # Per-file speed optimization + WebAssembly 128-bit SIMD for hot simulation/render loops,
     # while keeping raylib & UI files at -Oz for minimal bundle size.
     set_source_files_properties(
-        src/fluid_sim.c
-        src/fluid_mgpcg.c
+        src/fluid_world.c
+        src/fluid_world_gpu.c
         src/rigid_letters.c
         src/fluid_render.c
         src/ascii_renderer.c
-        src/fluid_gpu.c
         PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-msimd128;-fno-lto"
     )
 

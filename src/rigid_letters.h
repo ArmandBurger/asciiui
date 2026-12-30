@@ -1,6 +1,8 @@
 #ifndef ASCIIUI_RIGID_LETTERS_H
 #define ASCIIUI_RIGID_LETTERS_H
 
+#include "asciiui_sim/math.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -94,16 +96,8 @@ bool rigid_world_toggle_pin(RigidLetterWorld *world, int idx);
 bool rigid_world_move_pinned(RigidLetterWorld *world, int idx, float gx, float gy,
                              int sim_nx, int sim_ny);
 
-/* Gravity field descriptor supporting both directional (top/bottom/left/right)
- * and radial point gravity (free point or anchored to a rigid letter). */
-typedef struct {
-    bool is_point;
-    float gx, gy;          /* Uniform acceleration vector when !is_point */
-    float point_x, point_y;/* Attractor center in sim grid coords when is_point */
-    float mag;             /* Radial pull magnitude when is_point */
-    float soft_r;          /* Core softening radius to prevent center singularity */
-    int anchor_letter_idx; /* >= 0 if bound to items[idx] (skips self-gravity) */
-} RigidGravityField;
+/* Reuse asciiui_sim's gravity field descriptor directly (anchor_id = letter index) */
+typedef AsimGravityField RigidGravityField;
 
 /* Hit testing & grab/throw interaction */
 int rigid_world_pick(const RigidLetterWorld *world, float gx, float gy, float extra_radius);

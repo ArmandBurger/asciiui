@@ -187,18 +187,19 @@ static inline bool cell_is_crest(const float *smooth_dens, int cols, int bottom_
     }
 }
 
-void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidSim *sim,
+void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidWorld *sim,
                           const AppSettings *settings, const ThemePalette *palette,
                           const GlyphSet *glyphs, const FluidCursorPreview *preview, float dt)
 {
-    if (!state || !grid || !sim || !settings || !palette || !glyphs) return;
+    if (!state || !grid || !sim || !sim->sim || !settings || !palette || !glyphs) return;
 
+    const AsimView sv = asim_view(sim->sim);
     const bool use_unicode = (settings->charset == CHARSET_UNICODE);
     const int cols = grid->cols;
     const int rows = grid->rows;
     const int bottom_limit = rows;
-    const int snx = sim->nx;
-    const int sny = sim->ny;
+    const int snx = sv.nx;
+    const int sny = sv.ny;
     const int snxp = snx + 1;
     const float inv_rows = 1.0f / (float)rows;
     const float speed_scale = 1.0f / fmaxf(14.0f, fmaxf((float)snx, (float)sny) * 0.26f);
@@ -212,13 +213,13 @@ void fluid_render_to_grid(FluidRenderState *state, AsciiGrid *grid, const FluidS
     const float alpha_rise = settings->sim_paused ? 0.0f : (1.0f - expf(-safe_dt * 20.0f));
     const float alpha_fall = settings->sim_paused ? 0.0f : (1.0f - expf(-safe_dt * 11.0f));
 
-    const float *restrict s_dens = sim->density;
-    const float *restrict s_wall = sim->user_wall_sdf;
-    const float *restrict s_u = sim->u;
-    const float *restrict s_v = sim->v;
-    const float *restrict s_vort = sim->vorticity;
-    const float *restrict s_press = sim->pressure;
-    const float *restrict s_foam = sim->impact_foam;
+    const float *restrict s_dens = sv.density;
+    const float *restrict s_wall = sv.user_wall_sdf;
+    const float *restrict s_u = sv.u;
+    const float *restrict s_v = sv.v;
+    const float *restrict s_vort = sv.vorticity;
+    const float *restrict s_press = sv.pressure;
+    const float *restrict s_foam = sv.impact_foam;
     float *restrict smooth_d = state->smooth_dens;
     float *restrict smooth_s = state->smooth_speed;
 
@@ -487,22 +488,23 @@ static inline uint32_t pack_rgba_u32(int r, int g, int b, int a)
     return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | ((uint32_t)a << 24);
 }
 
-void fluid_render_pack_gpu_field(const FluidSim *sim, const AppSettings *settings, uint8_t *out_rgba)
+void fluid_render_pack_gpu_field(const FluidWorld *sim, const AppSettings *settings, uint8_t *out_rgba)
 {
-    if (!sim || !settings || !out_rgba) return;
+    if (!sim || !sim->sim || !settings || !out_rgba) return;
 
-    const int snx = sim->nx;
-    const int sny = sim->ny;
+    const AsimView sv = asim_view(sim->sim);
+    const int snx = sv.nx;
+    const int sny = sv.ny;
     const int snxp = snx + 1;
-    const float *restrict s_dens = sim->density;
-    const float *restrict s_foam = sim->impact_foam;
+    const float *restrict s_dens = sv.density;
+    const float *restrict s_foam = sv.impact_foam;
     uint32_t *restrict dst32 = (uint32_t *)out_rgba;
 
     const float dens_to_u8 = 255.0f / 1.6f;
 
     if (settings->sim_viz != SIM_VIZ_VORTICITY_PRESS) {
-        const float *restrict s_u = sim->u;
-        const float *restrict s_v = sim->v;
+        const float *restrict s_u = sv.u;
+        const float *restrict s_v = sv.v;
         const float speed_scale = 1.0f / fmaxf(14.0f, fmaxf((float)snx, (float)sny) * 0.26f);
         const float vel_to_u8 = 0.5f * 127.0f * speed_scale; /* includes 0.5f MAC face average */
 
@@ -585,8 +587,8 @@ void fluid_render_pack_gpu_field(const FluidSim *sim, const AppSettings *setting
             }
         }
     } else {
-        const float *restrict s_vort = sim->vorticity;
-        const float *restrict s_press = sim->pressure;
+        const float *restrict s_vort = sv.vorticity;
+        const float *restrict s_press = sv.pressure;
         const float vort_to_u8 = 127.0f * 0.08f;
         const float press_to_u8 = 255.0f * 0.004f;
         const int n_cells = snx * sny;
@@ -611,23 +613,24 @@ void fluid_render_pack_gpu_field(const FluidSim *sim, const AppSettings *setting
     }
 }
 
-void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
+void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidWorld *sim,
                                    const AppSettings *settings, const ThemePalette *palette,
                                    const GlyphSet *glyphs, const FluidCursorPreview *preview)
 {
-    if (!grid || !sim || !settings || !palette || !glyphs) return;
+    if (!grid || !sim || !sim->sim || !settings || !palette || !glyphs) return;
 
+    const AsimView sv = asim_view(sim->sim);
     const bool use_unicode = (settings->charset == CHARSET_UNICODE);
     const int cols = grid->cols;
     const int rows = grid->rows;
-    const int snx = sim->nx;
-    const int sny = sim->ny;
+    const int snx = sv.nx;
+    const int sny = sv.ny;
     const float step_x = (float)snx / (float)cols;
     const float step_y = (float)sny / (float)rows;
 
     /* 1. Sculpted user walls (only scanned when user has actually painted walls) */
-    if (sim->has_user_walls && sim->user_wall_sdf) {
-        const float *restrict s_wall = sim->user_wall_sdf;
+    if (sv.has_user_walls && sv.user_wall_sdf) {
+        const float *restrict s_wall = sv.user_wall_sdf;
         for (int r = 0; r < rows; r++) {
             int j0 = (int)(((float)r + 0.5f) * step_y);
             if (j0 < 0) j0 = 0;
@@ -668,17 +671,21 @@ void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
     }
 
     /* 3. Render user-placed mini-spigots & drains */
-    for (int e = 0; e < FLUID_MAX_FLOW_EMITTERS; e++) {
-        const FluidFlowNode *em = &sim->emitters[e];
-        if (!em->active) continue;
+    int em_cap = 0;
+    const AsimFlowNode *emitters = asim_get_emitters(sim->sim, &em_cap);
+    for (int e = 0; e < em_cap; e++) {
+        const AsimFlowNode *em = &emitters[e];
+        if (!em->active || em->tag != 0) continue;
         const int ec = (int)roundf(em->gx * (float)cols / (float)snx);
         const int er = (int)roundf(em->gy * (float)rows / (float)sny);
         const char *tag = use_unicode ? "[▼]" : "[v]";
         ascii_grid_put_str(grid, ec - 1, er, tag,
                            palette->accent_text, palette->accent, CELL_FLAG_RAISED);
     }
-    for (int d = 0; d < FLUID_MAX_FLOW_DRAINS; d++) {
-        const FluidFlowNode *dr = &sim->drains[d];
+    int dr_cap = 0;
+    const AsimFlowNode *drains = asim_get_drains(sim->sim, &dr_cap);
+    for (int d = 0; d < dr_cap; d++) {
+        const AsimFlowNode *dr = &drains[d];
         if (!dr->active) continue;
         const int dc = (int)roundf(dr->gx * (float)cols / (float)snx);
         const int dr_r = (int)roundf(dr->gy * (float)rows / (float)sny);
@@ -911,7 +918,7 @@ void fluid_render_overlays_to_grid(AsciiGrid *grid, const FluidSim *sim,
         } else if (preview->tool == SIM_TOOL_FLOW) {
             const int fc = (int)roundf(preview->gx * cols_per_sim);
             const int fr = (int)roundf(preview->gy * rows_per_sim);
-            const char *tag = (preview->flow_kind == FLOW_NODE_SPIGOT)
+            const char *tag = (preview->flow_kind == ASIM_FLOW_EMITTER)
                 ? (use_unicode ? "[▼]" : "[v]")
                 : (use_unicode ? "[◆]" : "[o]");
             Color fg = preview->at_limit ? (Color){ 235, 95, 85, 220 } : palette->accent;

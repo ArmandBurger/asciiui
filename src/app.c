@@ -68,21 +68,21 @@ static inline bool app_using_gpu_solver(const App *app)
 {
     return app &&
            app->settings.sim_solver == SIM_SOLVER_GPU &&
-           app->gpu_sim.ready &&
+           fluid_world_gpu_is_ready(&app->gpu_sim) &&
            app->renderer.fluid_gpu_ready;
 }
 
 static void reconfigure_sim(App *app)
 {
-    fluid_sim_reconfigure_aspect(&app->sim, app->settings.sim_quality,
-                                 app->settings.sim_preset, current_viewport_aspect(app));
-    fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
-    fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+    fluid_world_reconfigure_aspect(&app->sim, app->settings.sim_quality,
+                                   app->settings.sim_preset, current_viewport_aspect(app));
+    fluid_world_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
+    fluid_world_load_preset(&app->sim, app->settings.sim_preset);
     if (app_using_gpu_solver(app)) {
-        fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+        fluid_world_gpu_sync(&app->gpu_sim, &app->sim, app->settings.sim_viz);
         app->last_viz_mode = app->settings.sim_viz;
     } else {
-        app->gpu_sim.synced = false;
+        fluid_world_gpu_invalidate(&app->gpu_sim);
     }
     fluid_render_reset_smoothing(&app->fluid_render);
     ascii_renderer_reset_fluid_ema(&app->renderer);
@@ -142,17 +142,17 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
     if (app->pending_aspect_sync && app->preset_loaded && (time_sec - app->last_resize_time) > 0.25) {
         app->pending_aspect_sync = false;
         int want_nx = 0, want_ny = 0;
-        fluid_sim_compute_dims(app->settings.sim_quality, current_viewport_aspect(app),
-                               &want_nx, &want_ny, NULL);
+        fluid_world_compute_dims(app->settings.sim_quality, current_viewport_aspect(app),
+                                 &want_nx, &want_ny, NULL);
         if (want_nx != app->sim.nx || want_ny != app->sim.ny) {
             reconfigure_sim(app);
         }
     }
 
     if (!app->preset_loaded) {
-        fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+        fluid_world_load_preset(&app->sim, app->settings.sim_preset);
         if (app_using_gpu_solver(app)) {
-            fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+            fluid_world_gpu_sync(&app->gpu_sim, &app->sim, app->settings.sim_viz);
             app->last_viz_mode = app->settings.sim_viz;
         }
         app->preset_loaded = true;
@@ -167,18 +167,18 @@ static void process_requests(App *app)
         app->menu.request_sim_preset_reload = false;
     }
     if (app->menu.request_sim_clear_walls || app->hud.request_clear_walls) {
-        fluid_sim_clear_all_objects(&app->sim);
+        fluid_world_clear_all_objects(&app->sim);
         app->menu.request_sim_clear_walls = false;
         app->hud.request_clear_walls = false;
     }
     if (app->menu.request_sim_preset_reload || app->hud.request_preset_reload) {
-        fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
-        fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+        fluid_world_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
+        fluid_world_load_preset(&app->sim, app->settings.sim_preset);
         if (app_using_gpu_solver(app)) {
-            fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+            fluid_world_gpu_sync(&app->gpu_sim, &app->sim, app->settings.sim_viz);
             app->last_viz_mode = app->settings.sim_viz;
         } else {
-            app->gpu_sim.synced = false;
+            fluid_world_gpu_invalidate(&app->gpu_sim);
         }
         fluid_render_reset_smoothing(&app->fluid_render);
         ascii_renderer_reset_fluid_ema(&app->renderer);
@@ -202,14 +202,14 @@ static void process_requests(App *app)
         const bool logo_toggled = (app->sim.logo_obstacle_enabled != app->settings.sim_logo_obstacle);
         const bool solver_toggled = (app->last_solver_mode != app->settings.sim_solver);
         platform_sync_window_flags(&app->settings);
-        fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
+        fluid_world_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
         if (logo_toggled) {
-            fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
+            fluid_world_load_preset(&app->sim, app->settings.sim_preset);
             if (app_using_gpu_solver(app)) {
-                fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+                fluid_world_gpu_sync(&app->gpu_sim, &app->sim, app->settings.sim_viz);
                 app->last_viz_mode = app->settings.sim_viz;
             } else {
-                app->gpu_sim.synced = false;
+                fluid_world_gpu_invalidate(&app->gpu_sim);
             }
             fluid_render_reset_smoothing(&app->fluid_render);
             ascii_renderer_reset_fluid_ema(&app->renderer);
@@ -219,12 +219,12 @@ static void process_requests(App *app)
         } else if (solver_toggled) {
             app->last_solver_mode = app->settings.sim_solver;
             if (app_using_gpu_solver(app)) {
-                fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+                fluid_world_gpu_sync(&app->gpu_sim, &app->sim, app->settings.sim_viz);
                 app->last_viz_mode = app->settings.sim_viz;
             } else {
                 /* Reload clean particle distribution when switching back to CPU FLIP/PIC */
-                fluid_sim_load_preset(&app->sim, app->settings.sim_preset);
-                app->gpu_sim.synced = false;
+                fluid_world_load_preset(&app->sim, app->settings.sim_preset);
+                fluid_world_gpu_invalidate(&app->gpu_sim);
             }
             fluid_render_reset_smoothing(&app->fluid_render);
             ascii_renderer_reset_fluid_ema(&app->renderer);
@@ -267,7 +267,7 @@ static void compose_and_render(App *app, float dt, double time_sec)
         app->ema_accum += dt;
         const bool viz_changed = (using_gpu && app->settings.sim_viz != app->last_viz_mode);
         if (viz_changed) {
-            fluid_gpu_repack(&app->gpu_sim, app->settings.sim_viz);
+            fluid_world_gpu_repack(&app->gpu_sim, app->settings.sim_viz);
             app->last_viz_mode = app->settings.sim_viz;
         }
         /* Bound EMA pass rate to <=280Hz (or whenever a physics step ran) so uncapped
@@ -279,7 +279,7 @@ static void compose_and_render(App *app, float dt, double time_sec)
             app->ema_accum = 0.0f;
             if (using_gpu) {
                 ascii_renderer_prepare_fluid_tex(&app->renderer,
-                                                 fluid_gpu_output_texture(&app->gpu_sim),
+                                                 fluid_world_gpu_output_texture(&app->gpu_sim),
                                                  app->sim.nx, app->sim.ny,
                                                  app->canvas_grid.cols, app->canvas_grid.rows,
                                                  &app->settings, ema_dt);
@@ -358,7 +358,7 @@ bool app_init(App *app)
     if (!app->renderer.gpu_ready) {
         platform_notify_render_error();
     } else if (app->renderer.fluid_gpu_ready) {
-        fluid_gpu_init(&app->gpu_sim);
+        fluid_world_gpu_init(&app->gpu_sim);
     }
 
     /* Size ui_grid first so mobile_ui_get_canvas_rect yields the exact initial tank aspect */
@@ -369,16 +369,16 @@ bool app_init(App *app)
     const float init_ui_w = fmaxf(6.0f, roundf(app->ui_cell_scale * app->renderer.glyph_aspect));
     ascii_grid_resize(&app->ui_grid, app->last_win_w, app->last_win_h, init_ui_w, app->ui_cell_scale);
 
-    if (!fluid_sim_init_aspect(&app->sim, app->settings.sim_quality, current_viewport_aspect(app))) {
+    if (!fluid_world_init_aspect(&app->sim, app->settings.sim_quality, current_viewport_aspect(app))) {
         return false;
     }
-    fluid_sim_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
+    fluid_world_set_logo_enabled(&app->sim, app->settings.sim_logo_obstacle);
 
     fluid_render_init(&app->fluid_render);
     fluid_hud_init(&app->hud);
     menu_ui_init(&app->menu);
     mobile_ui_init(&app->mobile_ui);
-    app->menu.gpu_solver_available = (app->gpu_sim.ready && app->renderer.fluid_gpu_ready);
+    app->menu.gpu_solver_available = (fluid_world_gpu_is_ready(&app->gpu_sim) && app->renderer.fluid_gpu_ready);
     app->last_solver_mode = app->settings.sim_solver;
     app->last_viz_mode = app->settings.sim_viz;
 
@@ -421,16 +421,16 @@ static void render_gpu_error_frame(App *app)
     }
     if (IsKeyPressed(KEY_R) ||
         (app->render_error_retry_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) {
-        fluid_gpu_free(&app->gpu_sim);
+        fluid_world_gpu_free(&app->gpu_sim);
         ascii_renderer_free(&app->renderer);
         ascii_renderer_init(&app->renderer);
         if (app->renderer.gpu_ready) {
             if (app->renderer.fluid_gpu_ready) {
-                fluid_gpu_init(&app->gpu_sim);
+                fluid_world_gpu_init(&app->gpu_sim);
             }
-            app->menu.gpu_solver_available = (app->gpu_sim.ready && app->renderer.fluid_gpu_ready);
+            app->menu.gpu_solver_available = (fluid_world_gpu_is_ready(&app->gpu_sim) && app->renderer.fluid_gpu_ready);
             if (app_using_gpu_solver(app)) {
-                fluid_gpu_sync_from_sim(&app->gpu_sim, &app->sim, app->settings.sim_viz);
+                fluid_world_gpu_sync(&app->gpu_sim, &app->sim, app->settings.sim_viz);
                 app->last_viz_mode = app->settings.sim_viz;
             }
             platform_notify_ready();
@@ -536,30 +536,30 @@ void app_frame(void *ctx)
             int steps_run = 0;
             while (app->sim_accum >= k_fixed_dt && steps_run < max_steps) {
                 if (using_gpu) {
-                    fluid_gpu_step(&app->gpu_sim, &app->sim, &app->settings, k_fixed_dt);
+                    fluid_world_gpu_step(&app->gpu_sim, &app->sim, &app->settings, k_fixed_dt);
                 } else {
-                    fluid_sim_step(&app->sim, &app->settings, k_fixed_dt);
+                    fluid_world_step_cpu(&app->sim, &app->settings, k_fixed_dt);
                 }
                 total_step_ms += app->sim.last_step_ms;
                 app->sim_accum -= k_fixed_dt;
                 steps_run++;
             }
             if (using_gpu) {
-                const double before_finish = app->gpu_sim.last_step_ms;
-                fluid_gpu_finish_frame(&app->gpu_sim, &app->sim, &app->settings,
-                                       (float)steps_run * k_fixed_dt);
+                const double before_finish = app->sim.last_step_ms;
+                fluid_world_gpu_finish_frame(&app->gpu_sim, &app->sim, &app->settings,
+                                             (float)steps_run * k_fixed_dt);
                 app->last_viz_mode = app->settings.sim_viz;
-                total_step_ms += (app->gpu_sim.last_step_ms - before_finish);
+                total_step_ms += (app->sim.last_step_ms - before_finish);
             }
             app->sim.last_step_ms = total_step_ms;
             app->sim_stepped_frame = true;
-            fluid_sim_clear_gpu_brushes(&app->sim);
+            asim_clear_pending_brushes(app->sim.sim);
         }
     } else {
         /* Drain queued brushes while paused so they don't fire on resume */
         app->sim_accum = 0.0f;
         fluid_hud_clear_pending_brushes(&app->hud);
-        fluid_sim_clear_gpu_brushes(&app->sim);
+        asim_clear_pending_brushes(app->sim.sim);
     }
 
     compose_and_render(app, dt, time_sec);
@@ -574,9 +574,9 @@ bool app_should_exit(void *ctx)
 void app_shutdown(App *app)
 {
     if (!app) return;
-    fluid_gpu_free(&app->gpu_sim);
+    fluid_world_gpu_free(&app->gpu_sim);
     fluid_render_free(&app->fluid_render);
-    fluid_sim_free(&app->sim);
+    fluid_world_free(&app->sim);
     ascii_renderer_free(&app->renderer);
     ascii_grid_free(&app->ui_grid);
     ascii_grid_free(&app->canvas_grid);

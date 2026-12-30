@@ -4,7 +4,7 @@
 #include "ascii_grid.h"
 #include "config.h"
 #include "fluid_hud.h"
-#include "fluid_sim.h"
+#include "fluid_world.h"
 #include "menu_ui.h"
 #include "theme.h"
 #include "util.h"
@@ -121,12 +121,12 @@ bool mobile_ui_point_in_chrome(const MobileUiState *ui, const AsciiGrid *grid, V
 
 /* Updates all animations, hit-tests touch/mouse/wheel/keyboard, and mutates settings/hud/menu requests. */
 void mobile_ui_update(MobileUiState *ui, MenuState *menu, FluidHudState *hud,
-                      FluidSim *sim, AppSettings *settings,
+                      FluidWorld *sim, AppSettings *settings,
                       const AsciiGrid *grid, float dt);
 
 /* Renders the animated floating bars, stipple scrim, and 4-tab slide-up bottom sheet into ui_grid. */
 void mobile_ui_draw(MobileUiState *ui, AsciiGrid *grid, const MenuState *menu,
-                    const FluidHudState *hud, const FluidSim *sim,
+                    const FluidHudState *hud, const FluidWorld *sim,
                     const AppSettings *settings, const ThemePalette *palette,
                     const GlyphSet *glyphs, int current_fps, bool using_gpu,
                     double time_sec);

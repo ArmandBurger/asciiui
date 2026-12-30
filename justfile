@@ -196,9 +196,17 @@ serve port="8080": build-wasm
 # Run 5-tier 280Hz fluid physics benchmark
 bench:
 	mkdir -p build/bench
-	gcc -std=c17 -O3 -march=native -ffast-math -fopenmp -Isrc \
-		tools/bench_fluid.c src/fluid_sim.c src/fluid_mgpcg.c src/rigid_letters.c src/config.c -lm -o build/bench/bench_fluid
+	gcc -std=c17 -O3 -march=native -ffast-math -fopenmp -Isrc -Ilibs/asciiui_sim/include \
+		tools/bench_fluid.c src/fluid_world.c src/rigid_letters.c src/config.c \
+		libs/asciiui_sim/src/asim_math.c libs/asciiui_sim/src/asim_mg.c libs/asciiui_sim/src/asim_sim.c \
+		-lm -o build/bench/bench_fluid
 	./build/bench/bench_fluid
+
+# Run standalone asciiui_sim library unit tests & examples
+test-sim:
+	cmake -S libs/asciiui_sim -B build/sim-tests -DASIM_BUILD_TESTS=ON -DASIM_BUILD_EXAMPLES=ON
+	cmake --build build/sim-tests -j
+	ctest --test-dir build/sim-tests --output-on-failure
 
 # Remove all build artifacts and dist output
 clean:

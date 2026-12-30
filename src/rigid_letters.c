@@ -703,7 +703,7 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
         if (b->mode == LETTER_BODY_PIN) continue;
         any_dynamic_moved = true;
 
-        const bool is_grav_anchor = (grav->is_point && grav->anchor_letter_idx == i);
+        const bool is_grav_anchor = (grav->is_point && grav->anchor_id == i);
 
         float body_gx = 0.0f, body_gy = 0.0f;
         if (!is_grav_anchor) {

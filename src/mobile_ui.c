@@ -736,8 +736,8 @@ static void execute_hit(MobileUiState *ui, MenuState *menu, FluidHudState *hud,
     }
     if (h->id == MHIT_DOCK_FKIND) {
         trigger_pulse(ui, settings, h->id);
-        hud->flow_kind = (hud->flow_kind == FLOW_NODE_SPIGOT) ? FLOW_NODE_DRAIN : FLOW_NODE_SPIGOT;
-        show_toast(ui, (hud->flow_kind == FLOW_NODE_SPIGOT) ? "SPIGOT MODE" : "DRAIN MODE");
+        hud->flow_kind = (hud->flow_kind == ASIM_FLOW_EMITTER) ? ASIM_FLOW_DRAIN : ASIM_FLOW_EMITTER;
+        show_toast(ui, (hud->flow_kind == ASIM_FLOW_EMITTER) ? "SPIGOT MODE" : "DRAIN MODE");
         return;
     }
     if (h->id == MHIT_DOCK_FCLR) {
@@ -981,7 +981,7 @@ static void sync_card_animations(MobileUiState *ui, const AppSettings *settings,
 }
 
 void mobile_ui_update(MobileUiState *ui, MenuState *menu, FluidHudState *hud,
-                      FluidSim *sim, AppSettings *settings,
+                      FluidWorld *sim, AppSettings *settings,
                       const AsciiGrid *grid, float dt)
 {
     if (!ui || !menu || !hud || !sim || !settings || !grid) return;
@@ -1573,7 +1573,7 @@ static void draw_scrollable_cards(AsciiGrid *grid, const MobileUiState *ui,
 /* ---- Main Draw Entry ---- */
 
 void mobile_ui_draw(MobileUiState *ui, AsciiGrid *grid, const MenuState *menu,
-                    const FluidHudState *hud, const FluidSim *sim,
+                    const FluidHudState *hud, const FluidWorld *sim,
                     const AppSettings *settings, const ThemePalette *palette,
                     const GlyphSet *glyphs, int current_fps, bool using_gpu,
                     double time_sec)
@@ -1737,7 +1737,7 @@ void mobile_ui_draw(MobileUiState *ui, AsciiGrid *grid, const MenuState *menu,
         } else if (hud->active_tool == SIM_TOOL_FLOW) {
             const int clr_w = 9;
             const int kind_w = rw - clr_w - 1;
-            const char *flbl = (hud->flow_kind == FLOW_NODE_SPIGOT)
+            const char *flbl = (hud->flow_kind == ASIM_FLOW_EMITTER)
                 ? (use_unicode ? "▼ SPIGOT" : "v SPIGOT")
                 : (use_unicode ? "◆ DRAIN"  : "* DRAIN");
             if (kind_w >= 6) {

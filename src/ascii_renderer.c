@@ -914,7 +914,7 @@ static void update_fluid_ema_pass(AsciiRenderer *renderer, Texture2D raw_tex,
     renderer->ema_valid = true;
 }
 
-void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidSim *sim,
+void ascii_renderer_prepare_fluid(AsciiRenderer *renderer, const FluidWorld *sim,
                                   int grid_cols, int grid_rows,
                                   const AppSettings *settings, float dt)
 {
