@@ -121,11 +121,10 @@ typedef struct {
     float emitter_accum;
     unsigned int rng_state;
 
-    /* Pending user brush impulses for GPU solver consumption */
-    bool gpu_stir_pending;
-    float gpu_stir_x, gpu_stir_y;
-    float gpu_stir_dvx, gpu_stir_dvy;
-    float gpu_stir_r;
+    /* Pending user brush impulses for GPU solver consumption (supports up to 4 multi-touch fingers) */
+    int gpu_stir_count;
+    float gpu_stir_seg[4 * 4]; /* (x0, y0, x1, y1) swept capsule */
+    float gpu_stir_vel[4 * 4]; /* (target_vx, target_vy, radius, strength) */
 
     bool gpu_pour_pending;
     float gpu_pour_x, gpu_pour_y;
@@ -159,6 +158,9 @@ int fluid_sim_emitter_count(const FluidSim *sim);
 int fluid_sim_drain_count(const FluidSim *sim);
 
 void fluid_sim_apply_stir(FluidSim *sim, float gx, float gy, float dvx, float dvy, float radius);
+void fluid_sim_apply_stir_segment(FluidSim *sim, float x0, float y0, float x1, float y1,
+                                  float target_vx, float target_vy, float radius, float strength);
+void fluid_sim_clear_gpu_brushes(FluidSim *sim);
 void fluid_sim_paint_wall(FluidSim *sim, float gx, float gy, float radius, bool erase);
 void fluid_sim_emit_blob(FluidSim *sim, float gx, float gy, float vx, float vy, float radius, int count);
 

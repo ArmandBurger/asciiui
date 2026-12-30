@@ -75,7 +75,7 @@ typedef struct {
 
     struct {
         int tex_dens, tex_solid, sim_size, dt, gravity, grav_point, visc_damp;
-        int max_speed, solid_vel_scale, stir_pos, stir_vel, pour_pos, pour_vel;
+        int max_speed, solid_vel_scale, num_stirs, stir_pos, stir_vel, pour_pos, pour_vel;
         int num_emitters, emit_pos, emit_vel, num_drains, drains;
     } loc_forces;
 

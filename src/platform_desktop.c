@@ -183,6 +183,31 @@ bool platform_is_web(void)
     return false;
 }
 
+bool platform_is_touch(void)
+{
+    return false;
+}
+
+void platform_get_safe_insets(int *top, int *bottom, int *left, int *right)
+{
+    if (top) *top = 0;
+    if (bottom) *bottom = 0;
+    if (left) *left = 0;
+    if (right) *right = 0;
+}
+
+void platform_request_tilt_gravity(void)
+{
+    /* Desktop platforms do not expose mobile orientation sensors */
+}
+
+TiltSensorState platform_get_tilt_gravity(float *out_gx, float *out_gy)
+{
+    if (out_gx) *out_gx = 0.0f;
+    if (out_gy) *out_gy = 1.0f;
+    return TILT_SENSOR_UNAVAILABLE;
+}
+
 SimQuality platform_recommended_quality(void)
 {
     return SIM_QUALITY_MED;

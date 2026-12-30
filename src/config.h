@@ -89,6 +89,7 @@ typedef enum {
     SIM_GRAV_DIR_LEFT = 2,
     SIM_GRAV_DIR_RIGHT = 3,
     SIM_GRAV_DIR_POINT = 4,
+    SIM_GRAV_DIR_TILT = 5,
     SIM_GRAV_DIR_COUNT
 } SimGravityDir;
 

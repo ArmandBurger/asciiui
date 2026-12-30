@@ -17,6 +17,13 @@ typedef enum {
     FRAME_PACE_COUNT    = 3
 } FramePaceMode;
 
+typedef enum {
+    TILT_SENSOR_OFF         = 0,
+    TILT_SENSOR_ACTIVE      = 1,
+    TILT_SENSOR_UNAVAILABLE = 2,
+    TILT_SENSOR_DENIED      = 3
+} TiltSensorState;
+
 /* Window lifecycle & platform capabilities */
 bool platform_init_window(const AppSettings *settings, const char *title);
 void platform_sync_window_flags(const AppSettings *settings);
@@ -27,6 +34,12 @@ void platform_sync_page_bg(Color bg);
 void platform_toggle_fullscreen(void);
 void platform_notify_ready(void);
 void platform_notify_render_error(void);
+
+/* Mobile touch, safe-area insets & device tilt gravity */
+bool platform_is_touch(void);
+void platform_get_safe_insets(int *top, int *bottom, int *left, int *right);
+void platform_request_tilt_gravity(void);
+TiltSensorState platform_get_tilt_gravity(float *out_gx, float *out_gy);
 
 /* Platform-aware backdrop computation */
 void platform_compute_backdrop(BackdropMode mode, float menu_progress,

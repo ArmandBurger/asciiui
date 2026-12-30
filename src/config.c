@@ -279,6 +279,7 @@ const char *sim_gravity_dir_name(SimGravityDir dir)
         case SIM_GRAV_DIR_LEFT:   return "LEFT";
         case SIM_GRAV_DIR_RIGHT:  return "RIGHT";
         case SIM_GRAV_DIR_POINT:  return "POINT";
+        case SIM_GRAV_DIR_TILT:   return "DEVICE TILT";
         default:                  return "BOTTOM";
     }
 }

@@ -291,7 +291,8 @@ static void upload_solid_texture(FluidGpuSolver *gpu, const FluidSim *sim)
     if (!gpu || !sim || gpu->solid_tex.id == 0) return;
     const int nx = sim->nx;
     const int ny = sim->ny;
-    const float max_solid_v = fmaxf(14.0f, (float)nx * 0.85f);
+    const float char_dim = fmaxf((float)nx, (float)ny);
+    const float max_solid_v = fmaxf(14.0f, char_dim * 0.85f);
     const float inv_v = 127.0f / max_solid_v;
     uint8_t *restrict dst = gpu->solid_buf;
 
@@ -502,8 +503,9 @@ bool fluid_gpu_init(FluidGpuSolver *gpu)
     gpu->loc_forces.visc_damp       = GetShaderLocation(gpu->sh_forces, "u_visc_damp");
     gpu->loc_forces.max_speed       = GetShaderLocation(gpu->sh_forces, "u_max_speed");
     gpu->loc_forces.solid_vel_scale = GetShaderLocation(gpu->sh_forces, "u_solid_vel_scale");
-    gpu->loc_forces.stir_pos        = GetShaderLocation(gpu->sh_forces, "u_stir_pos");
-    gpu->loc_forces.stir_vel        = GetShaderLocation(gpu->sh_forces, "u_stir_vel");
+    gpu->loc_forces.num_stirs       = GetShaderLocation(gpu->sh_forces, "u_num_stirs");
+    gpu->loc_forces.stir_pos        = get_array_loc(gpu->sh_forces, "u_stir_pos", "u_stir_pos[0]");
+    gpu->loc_forces.stir_vel        = get_array_loc(gpu->sh_forces, "u_stir_vel", "u_stir_vel[0]");
     gpu->loc_forces.pour_pos        = GetShaderLocation(gpu->sh_forces, "u_pour_pos");
     gpu->loc_forces.pour_vel        = GetShaderLocation(gpu->sh_forces, "u_pour_vel");
     gpu->loc_forces.num_emitters    = GetShaderLocation(gpu->sh_forces, "u_num_emitters");
@@ -611,7 +613,8 @@ void fluid_gpu_free(FluidGpuSolver *gpu)
 static void pack_output_field(FluidGpuSolver *gpu, int viz_mode)
 {
     const float sim_v[2] = { (float)gpu->nx, (float)gpu->ny };
-    const float speed_scale = 1.0f / fmaxf(14.0f, (float)gpu->nx * 0.26f);
+    const float char_dim = fmaxf((float)gpu->nx, (float)gpu->ny);
+    const float speed_scale = 1.0f / fmaxf(14.0f, char_dim * 0.26f);
 
     SetShaderValue(gpu->sh_pack, gpu->loc_pack.sim_size, sim_v, SHADER_UNIFORM_VEC2);
     SetShaderValue(gpu->sh_pack, gpu->loc_pack.viz_mode, &viz_mode, SHADER_UNIFORM_INT);
@@ -684,7 +687,7 @@ bool fluid_gpu_sync_from_sim(FluidGpuSolver *gpu, FluidSim *sim)
         gpu->mg_p_slot[l] = 0;
     }
 
-    sim->gpu_stir_pending = false;
+    sim->gpu_stir_count = 0;
     sim->gpu_pour_pending = false;
     gpu->warmup_frames = 3;
     gpu->synced = true;
@@ -783,9 +786,10 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
     const int nx = gpu->nx;
     const int ny = gpu->ny;
     const float sim_v[2] = { (float)nx, (float)ny };
-    const float res_scale = (float)nx / 192.0f;
-    const float max_speed = (float)nx * 1.15f;
-    const float max_solid_v = fmaxf(14.0f, (float)nx * 0.85f);
+    const float char_dim = fmaxf((float)nx, (float)ny);
+    const float res_scale = char_dim / 192.0f;
+    const float max_speed = char_dim * 1.45f;
+    const float max_solid_v = fmaxf(14.0f, char_dim * 0.85f);
 
     /* Reset pressure warm-start on gravity flip */
     if (settings->sim_gravity_dir != gpu->last_grav_dir ||
@@ -908,11 +912,21 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
         sim->gpu_pour_pending ? 1.0f : 0.0f
     };
     const float pour_vel[2] = { sim->gpu_pour_vx, sim->gpu_pour_vy };
-    const float stir_pos[4] = {
-        sim->gpu_stir_x, sim->gpu_stir_y, fmaxf(sim->gpu_stir_r, 1.5f),
-        sim->gpu_stir_pending ? 1.0f : 0.0f
-    };
-    const float stir_vel[2] = { sim->gpu_stir_dvx, sim->gpu_stir_dvy };
+    const int num_stirs = (sim->gpu_stir_count > 4) ? 4 : sim->gpu_stir_count;
+    float stir_pos[4 * 4];
+    float stir_vel[4 * 4];
+    memset(stir_pos, 0, sizeof(stir_pos));
+    memset(stir_vel, 0, sizeof(stir_vel));
+    for (int st = 0; st < num_stirs; st++) {
+        stir_pos[st * 4 + 0] = sim->gpu_stir_seg[st * 4 + 0];
+        stir_pos[st * 4 + 1] = sim->gpu_stir_seg[st * 4 + 1];
+        stir_pos[st * 4 + 2] = sim->gpu_stir_seg[st * 4 + 2];
+        stir_pos[st * 4 + 3] = sim->gpu_stir_seg[st * 4 + 3];
+        stir_vel[st * 4 + 0] = sim->gpu_stir_vel[st * 4 + 0];
+        stir_vel[st * 4 + 1] = sim->gpu_stir_vel[st * 4 + 1];
+        stir_vel[st * 4 + 2] = fmaxf(sim->gpu_stir_vel[st * 4 + 2], 1.5f);
+        stir_vel[st * 4 + 3] = sim->gpu_stir_vel[st * 4 + 3];
+    }
 
     /* 1. Inject emitters, pour brush, drains, and solid exclusion into dens_rt */
     {
@@ -946,8 +960,9 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
         SetShaderValue(gpu->sh_forces, gpu->loc_forces.visc_damp, &visc_damp, SHADER_UNIFORM_FLOAT);
         SetShaderValue(gpu->sh_forces, gpu->loc_forces.max_speed, &max_speed, SHADER_UNIFORM_FLOAT);
         SetShaderValue(gpu->sh_forces, gpu->loc_forces.solid_vel_scale, &max_solid_v, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.stir_pos, stir_pos, SHADER_UNIFORM_VEC4);
-        SetShaderValue(gpu->sh_forces, gpu->loc_forces.stir_vel, stir_vel, SHADER_UNIFORM_VEC2);
+        SetShaderValue(gpu->sh_forces, gpu->loc_forces.num_stirs, &num_stirs, SHADER_UNIFORM_INT);
+        SetShaderValueV(gpu->sh_forces, gpu->loc_forces.stir_pos, stir_pos, SHADER_UNIFORM_VEC4, 4);
+        SetShaderValueV(gpu->sh_forces, gpu->loc_forces.stir_vel, stir_vel, SHADER_UNIFORM_VEC4, 4);
         SetShaderValue(gpu->sh_forces, gpu->loc_forces.pour_pos, pour_pos, SHADER_UNIFORM_VEC4);
         SetShaderValue(gpu->sh_forces, gpu->loc_forces.pour_vel, pour_vel, SHADER_UNIFORM_VEC2);
         SetShaderValue(gpu->sh_forces, gpu->loc_forces.num_emitters, &num_emitters, SHADER_UNIFORM_INT);
@@ -966,8 +981,7 @@ void fluid_gpu_step(FluidGpuSolver *gpu, FluidSim *sim, const AppSettings *setti
         gpu->vel_slot = dst;
     }
 
-    sim->gpu_stir_pending = false;
-    sim->gpu_pour_pending = false;
+    /* Keep pending user stir/pour intact across multi-substep frames; app.c clears after loop. */
 
     /* 3. Compute staggered MAC divergence + volume-preservation RHS into mg_rhs_rt[0] */
     {

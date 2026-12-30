@@ -215,7 +215,7 @@ void fluid_sim_compute_dims(SimQuality quality, float aspect,
     int base_nx = 192, base_ny = 96, max_p = 28000;
     sim_quality_dims(quality, &base_nx, &base_ny, &max_p);
 
-    const float clamped_aspect = clampf_val(aspect, 0.45f, 3.2f);
+    const float clamped_aspect = clampf_val(aspect, 0.38f, 3.2f);
     int nx = base_nx;
     int ny = base_ny;
 
@@ -722,29 +722,46 @@ void fluid_sim_load_preset(FluidSim *sim, SimPreset preset)
 
         case SIM_PRESET_GLYPH_PACHINKO: {
             /* Staggered pinned glyph pegs + 2 top mini-spigots + tumbling letters */
-            static const char k_pegs_top[4] = { '+', 'O', 'O', '+' };
-            static const char k_pegs_mid[3] = { '/', '+', '\\' };
-            for (int i = 0; i < 4; i++) {
-                const float px = nx * (0.20f + 0.20f * (float)i);
-                rigid_world_spawn(&sim->letters, k_pegs_top[i], 1, LETTER_BODY_PIN,
-                                  px, ny * 0.34f, sim->nx, sim->ny, false, false);
+            const bool portrait = (nx < ny * 1.05f);
+            if (portrait) {
+                static const char k_pegs_top_p[3] = { '+', 'O', '+' };
+                static const char k_pegs_mid_p[2] = { '/', '\\' };
+                for (int i = 0; i < 3; i++) {
+                    const float px = nx * (0.24f + 0.26f * (float)i);
+                    rigid_world_spawn(&sim->letters, k_pegs_top_p[i], 1, LETTER_BODY_PIN,
+                                      px, ny * 0.36f, sim->nx, sim->ny, false, false);
+                }
+                for (int i = 0; i < 2; i++) {
+                    const float px = nx * (0.34f + 0.32f * (float)i);
+                    rigid_world_spawn(&sim->letters, k_pegs_mid_p[i], 1, LETTER_BODY_PIN,
+                                      px, ny * 0.56f, sim->nx, sim->ny, false, false);
+                }
+            } else {
+                static const char k_pegs_top[4] = { '+', 'O', 'O', '+' };
+                static const char k_pegs_mid[3] = { '/', '+', '\\' };
+                for (int i = 0; i < 4; i++) {
+                    const float px = nx * (0.20f + 0.20f * (float)i);
+                    rigid_world_spawn(&sim->letters, k_pegs_top[i], 1, LETTER_BODY_PIN,
+                                      px, ny * 0.34f, sim->nx, sim->ny, false, false);
+                }
+                for (int i = 0; i < 3; i++) {
+                    const float px = nx * (0.30f + 0.20f * (float)i);
+                    rigid_world_spawn(&sim->letters, k_pegs_mid[i], 1, LETTER_BODY_PIN,
+                                      px, ny * 0.56f, sim->nx, sim->ny, false, false);
+                }
             }
-            for (int i = 0; i < 3; i++) {
-                const float px = nx * (0.30f + 0.20f * (float)i);
-                rigid_world_spawn(&sim->letters, k_pegs_mid[i], 1, LETTER_BODY_PIN,
-                                  px, ny * 0.56f, sim->nx, sim->ny, false, false);
-            }
-            fluid_sim_add_emitter(sim, nx * 0.35f, ny * 0.08f);
-            fluid_sim_add_emitter(sim, nx * 0.65f, ny * 0.08f);
-            rigid_world_spawn_word(&sim->letters, "ASCII", 1, LETTER_BODY_FLOAT,
-                                   nx * 0.50f, ny * 0.16f, sim->nx, sim->ny, false, false);
+            fluid_sim_add_emitter(sim, nx * 0.34f, ny * 0.08f);
+            fluid_sim_add_emitter(sim, nx * 0.66f, ny * 0.08f);
+            rigid_world_spawn_word(&sim->letters, portrait ? "UI" : "ASCII", 1, LETTER_BODY_FLOAT,
+                                   nx * 0.50f, ny * 0.18f, sim->nx, sim->ny, false, false);
             break;
         }
 
         case SIM_PRESET_DAM_BREAK:
             if (sim->logo_obstacle_enabled) {
-                rigid_world_spawn_word(&sim->letters, "WAVE", 2, LETTER_BODY_FLOAT,
-                                       nx * 0.66f, ny * 0.68f, sim->nx, sim->ny, false, false);
+                const bool portrait = (nx < ny * 1.05f);
+                rigid_world_spawn_word(&sim->letters, portrait ? "W" : "WAVE", 2, LETTER_BODY_FLOAT,
+                                       nx * 0.68f, ny * 0.68f, sim->nx, sim->ny, false, false);
             }
             break;
 
@@ -829,29 +846,67 @@ void fluid_sim_load_preset(FluidSim *sim, SimPreset preset)
     }
 }
 
-void fluid_sim_apply_stir(FluidSim *sim, float gx, float gy, float dvx, float dvy, float radius)
+static inline float point_seg_dist(float px, float py, float x0, float y0, float x1, float y1)
+{
+    const float abx = x1 - x0;
+    const float aby = y1 - y0;
+    const float l2 = abx * abx + aby * aby;
+    if (l2 < 1e-4f) return fast_hypot(px - x0, py - y0);
+    const float t = clampf_val(((px - x0) * abx + (py - y0) * aby) / l2, 0.0f, 1.0f);
+    return fast_hypot(px - (x0 + abx * t), py - (y0 + aby * t));
+}
+
+void fluid_sim_apply_stir_segment(FluidSim *sim, float x0, float y0, float x1, float y1,
+                                  float target_vx, float target_vy, float radius, float strength)
 {
     if (!sim || radius <= 0.1f) return;
-    sim->gpu_stir_pending = true;
-    sim->gpu_stir_x = gx;
-    sim->gpu_stir_y = gy;
-    sim->gpu_stir_dvx = dvx;
-    sim->gpu_stir_dvy = dvy;
-    sim->gpu_stir_r = radius;
+    const float blend = clampf_val(strength, 0.05f, 0.95f);
 
-    wake_tiles_region(sim, gx - radius, gy - radius, gx + radius, gy + radius);
-    const float r2 = radius * radius;
+    if (sim->gpu_stir_count < 4) {
+        const int idx = sim->gpu_stir_count++;
+        sim->gpu_stir_seg[idx * 4 + 0] = x0;
+        sim->gpu_stir_seg[idx * 4 + 1] = y0;
+        sim->gpu_stir_seg[idx * 4 + 2] = x1;
+        sim->gpu_stir_seg[idx * 4 + 3] = y1;
+        sim->gpu_stir_vel[idx * 4 + 0] = target_vx;
+        sim->gpu_stir_vel[idx * 4 + 1] = target_vy;
+        sim->gpu_stir_vel[idx * 4 + 2] = radius;
+        sim->gpu_stir_vel[idx * 4 + 3] = blend;
+    }
+
+    const float min_x = fminf(x0, x1) - radius;
+    const float max_x = fmaxf(x0, x1) + radius;
+    const float min_y = fminf(y0, y1) - radius;
+    const float max_y = fmaxf(y0, y1) + radius;
+    wake_tiles_region(sim, min_x, min_y, max_x, max_y);
+
+    const float inv_r = 1.0f / radius;
     const int n = sim->num_particles;
     for (int p = 0; p < n; p++) {
-        const float dx = sim->px[p] - gx;
-        const float dy = sim->py[p] - gy;
-        const float d2 = dx * dx + dy * dy;
-        if (d2 < r2) {
-            const float w = 1.0f - sqrtf(d2) / radius;
-            sim->vx[p] += dvx * w;
-            sim->vy[p] += dvy * w;
+        const float px = sim->px[p];
+        const float py = sim->py[p];
+        if (px < min_x || px > max_x || py < min_y || py > max_y) continue;
+        const float d = point_seg_dist(px, py, x0, y0, x1, y1);
+        if (d < radius) {
+            const float w = 1.0f - d * inv_r;
+            const float w2 = w * w * (3.0f - 2.0f * w);
+            const float k = w2 * blend;
+            sim->vx[p] += (target_vx - sim->vx[p]) * k;
+            sim->vy[p] += (target_vy - sim->vy[p]) * k;
         }
     }
+}
+
+void fluid_sim_apply_stir(FluidSim *sim, float gx, float gy, float dvx, float dvy, float radius)
+{
+    fluid_sim_apply_stir_segment(sim, gx, gy, gx, gy, dvx * 1.5f, dvy * 1.5f, radius, 0.72f);
+}
+
+void fluid_sim_clear_gpu_brushes(FluidSim *sim)
+{
+    if (!sim) return;
+    sim->gpu_stir_count = 0;
+    sim->gpu_pour_pending = false;
 }
 
 void fluid_sim_paint_wall(FluidSim *sim, float gx, float gy, float radius, bool erase)
@@ -1042,7 +1097,7 @@ static inline void resolve_particle_solid_sdf(const FluidSim *sim,
                     *vx += (svx - *vx) * 0.08f;
                     *vy += (svy - *vy) * 0.08f;
                 }
-                const float max_v = (float)nx * 0.85f;
+                const float max_v = fmaxf((float)nx, (float)ny) * 1.15f;
                 const float sp2 = (*vx) * (*vx) + (*vy) * (*vy);
                 if (sp2 > max_v * max_v) {
                     const float inv_sp = max_v / sqrtf(sp2);
@@ -1254,6 +1309,21 @@ void fluid_sim_compute_gravity(FluidSim *sim, const AppSettings *settings,
             out_grav->gx = g_mag;
             out_grav->gy = 0.0f;
             break;
+        case SIM_GRAV_DIR_TILT: {
+            float tx = clampf_val(sim->gravity_tilt_x, -1.0f, 1.0f);
+            float ty = clampf_val(sim->gravity_tilt_y, -1.0f, 1.0f);
+            const float len = fast_hypot(tx, ty);
+            if (len < 0.05f) {
+                tx = 0.0f;
+                ty = 1.0f;
+            } else if (len > 1.0f) {
+                tx /= len;
+                ty /= len;
+            }
+            out_grav->gx = tx * g_mag;
+            out_grav->gy = ty * g_mag;
+            break;
+        }
         case SIM_GRAV_DIR_POINT: {
             out_grav->is_point = true;
             out_grav->point_x = sim->grav_point_x;
@@ -1951,7 +2021,7 @@ void fluid_sim_step(FluidSim *sim, const AppSettings *settings, float dt)
     const float pic_blend = clampf_val(0.06f + (float)settings->sim_viscosity * 0.004f, 0.06f, 0.35f);
     const float flip_blend = 1.0f - pic_blend;
     const float visc_damp = fmaxf(0.5f, 1.0f - ((float)settings->sim_viscosity * 0.03f) * dt);
-    const float max_speed = (float)nx * 1.15f;
+    const float max_speed = fmaxf((float)nx, (float)ny) * 1.45f;
     const float *restrict u_grid = sim->u;
     const float *restrict du_grid = sim->u_prev;
     const float *restrict v_grid = sim->v;

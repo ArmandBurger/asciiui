@@ -1,4 +1,5 @@
 #include "ascii_art.h"
+#include "platform.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -48,14 +49,20 @@ CellRect ascii_art_draw_hero(AsciiGrid *grid, const AppSettings *settings,
     const bool use_unicode = (settings->charset == CHARSET_UNICODE);
     const float alpha_scale = 1.0f - (dim_factor * 0.55f);
 
-    /* Quiet top-docked [ TAB / ESC ] MENU pill so the floating physics ASCIIUI letters
-     * own the center canvas cleanly without overlap. */
-    const char *prompt_label = use_unicode
-        ? "  [ TAB / ESC ]  ──►  MENU  "
-        : "  [ TAB / ESC ]  -->  MENU  ";
+    /* Quiet top-docked menu pill (compact touch pill on mobile/narrow viewports) */
+    const bool compact = (platform_is_touch() || grid->cols < 56);
+    const char *prompt_label = compact
+        ? (use_unicode ? " [ ◆ MENU ] " : " [ * MENU ] ")
+        : (use_unicode ? "  [ TAB / ESC ]  ──►  MENU  " : "  [ TAB / ESC ]  -->  MENU  ");
     const int prompt_w = GetCodepointCount(prompt_label);
     const int prompt_x = (grid->cols - prompt_w) / 2;
-    const int prompt_y = (grid->rows >= 6) ? 1 : 0;
+
+    int safe_top = 0;
+    platform_get_safe_insets(&safe_top, NULL, NULL, NULL);
+    int top_rows = (grid->cell_h > 1.0f) ? (int)ceilf((float)safe_top / grid->cell_h) : 0;
+    if (top_rows < 0) top_rows = 0;
+    int prompt_y = (grid->rows >= 6) ? (1 + top_rows) : top_rows;
+    if (prompt_y >= grid->rows - 2) prompt_y = 0;
 
     Color pill_bg = prompt_hovered ? palette->accent : palette->panel_bg;
     Color pill_fg = prompt_hovered ? palette->accent_text : palette->text_primary;

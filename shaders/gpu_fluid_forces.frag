@@ -14,8 +14,9 @@ uniform float u_visc_damp;
 uniform float u_max_speed;
 uniform float u_solid_vel_scale;
 
-uniform vec4 u_stir_pos;       /* (gx, gy, radius, active) */
-uniform vec2 u_stir_vel;       /* (dvx, dvy) */
+uniform int u_num_stirs;
+uniform vec4 u_stir_pos[4];    /* (x0, y0, x1, y1) swept stir capsule */
+uniform vec4 u_stir_vel[4];    /* (target_vx, target_vy, radius, strength) */
 uniform vec4 u_pour_pos;       /* (gx, gy, radius, active) */
 uniform vec2 u_pour_vel;       /* (vx, vy) */
 
@@ -28,6 +29,15 @@ uniform vec4 u_drains[4];      /* (gx, gy, pull_r, pull_strength) */
 vec2 decode_solid_vel(vec4 s)
 {
     return (s.gb - vec2(128.0 / 255.0)) * (255.0 / 127.0) * u_solid_vel_scale;
+}
+
+float seg_dist(vec2 p, vec2 a, vec2 b)
+{
+    vec2 ab = b - a;
+    float l2 = dot(ab, ab);
+    if (l2 < 1e-4) return length(p - a);
+    float t = clamp(dot(p - a, ab) / l2, 0.0, 1.0);
+    return length(p - (a + ab * t));
 }
 
 vec2 eval_gravity(vec2 pos)
@@ -79,10 +89,14 @@ void main()
         vec2 pos_u = vec2(float(p.x), float(p.y) + 0.5);
         u = u * u_visc_damp + eval_gravity(pos_u).x * u_dt;
 
-        if (u_stir_pos.w > 0.5) {
-            float d = length(pos_u - u_stir_pos.xy);
-            if (d < u_stir_pos.z) {
-                u += u_stir_vel.x * (1.0 - d / u_stir_pos.z);
+        for (int st = 0; st < 4; st++) {
+            if (st >= u_num_stirs) break;
+            float r = u_stir_vel[st].z;
+            float d = seg_dist(pos_u, u_stir_pos[st].xy, u_stir_pos[st].zw);
+            if (d < r) {
+                float w = 1.0 - d / r;
+                float w2 = w * w * (3.0 - 2.0 * w);
+                u = mix(u, u_stir_vel[st].x, clamp(w2 * u_stir_vel[st].w, 0.0, 0.94));
             }
         }
         if (u_pour_pos.w > 0.5) {
@@ -127,10 +141,14 @@ void main()
         vec2 pos_v = vec2(float(p.x) + 0.5, float(p.y));
         v = v * u_visc_damp + eval_gravity(pos_v).y * u_dt;
 
-        if (u_stir_pos.w > 0.5) {
-            float d = length(pos_v - u_stir_pos.xy);
-            if (d < u_stir_pos.z) {
-                v += u_stir_vel.y * (1.0 - d / u_stir_pos.z);
+        for (int st = 0; st < 4; st++) {
+            if (st >= u_num_stirs) break;
+            float r = u_stir_vel[st].z;
+            float d = seg_dist(pos_v, u_stir_pos[st].xy, u_stir_pos[st].zw);
+            if (d < r) {
+                float w = 1.0 - d / r;
+                float w2 = w * w * (3.0 - 2.0 * w);
+                v = mix(v, u_stir_vel[st].y, clamp(w2 * u_stir_vel[st].w, 0.0, 0.94));
             }
         }
         if (u_pour_pos.w > 0.5) {

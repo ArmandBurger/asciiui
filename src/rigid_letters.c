@@ -166,10 +166,19 @@ static void configure_letter_mass(RigidLetter *b)
     b->inv_inertia = 1.0f / b->inertia;
 }
 
-static void build_letter_geometry(RigidLetter *b, int sim_ny)
+static inline float letter_base_unit(int sim_nx, int sim_ny)
+{
+    /* Keep identical desktop proportions at ~2:1 aspect while keeping portrait
+     * letters bold, readable, and touch-friendly without clipping horizontally. */
+    const float by_h = (float)sim_ny / 68.0f;
+    const float by_w = (float)sim_nx / 64.0f;
+    return fmaxf(0.65f, fminf(by_h, by_w));
+}
+
+static void build_letter_geometry(RigidLetter *b, int sim_nx, int sim_ny)
 {
     const uint8_t *rows = rigid_letter_glyph_rows(b->ch);
-    const float base_unit = (float)sim_ny / 68.0f;
+    const float base_unit = letter_base_unit(sim_nx, sim_ny);
     const float px = base_unit * (0.62f + 0.44f * (float)b->scale);
     b->pixel_size = px;
 
@@ -279,7 +288,7 @@ int rigid_world_spawn(RigidLetterWorld *world, char ch, int scale, LetterBodyMod
     b->is_hero_letter = is_hero;
     b->float_tethered = float_tethered && (mode == LETTER_BODY_FLOAT);
 
-    build_letter_geometry(b, sim_ny);
+    build_letter_geometry(b, sim_nx, sim_ny);
 
     const float pad_x = fminf(b->half_w + 2.0f, (float)sim_nx * 0.45f);
     const float pad_y = fminf(b->half_h + 2.0f, (float)sim_ny * 0.45f);
@@ -293,25 +302,28 @@ int rigid_world_spawn(RigidLetterWorld *world, char ch, int scale, LetterBodyMod
     return slot;
 }
 
-void rigid_world_spawn_word(RigidLetterWorld *world, const char *word, int scale,
-                            LetterBodyMode mode, float center_x, float center_y,
-                            int sim_nx, int sim_ny, bool is_hero, bool float_tethered)
+static void spawn_single_word_row(RigidLetterWorld *world, const char *word, int scale,
+                                  LetterBodyMode mode, float center_x, float center_y,
+                                  int sim_nx, int sim_ny, bool is_hero, bool float_tethered)
 {
-    if (!world || !word || word[0] == '\0') return;
     const int len = (int)strlen(word);
-    int use_scale = clampi_r(scale, FLUID_LETTER_MIN_SCALE, FLUID_LETTER_MAX_SCALE);
+    if (len <= 0) return;
 
-    /* Shrink scale automatically on narrow viewports so the full word fits comfortably */
-    const float base_unit = (float)sim_ny / 68.0f;
+    int use_scale = clampi_r(scale, FLUID_LETTER_MIN_SCALE, FLUID_LETTER_MAX_SCALE);
+    const float base_unit = letter_base_unit(sim_nx, sim_ny);
     while (use_scale > FLUID_LETTER_MIN_SCALE) {
         const float px = base_unit * (0.62f + 0.44f * (float)use_scale);
-        const float total_w = ((float)len * 6.4f - 1.4f) * px;
-        if (total_w <= (float)sim_nx * 0.80f) break;
+        const float total_w = ((float)len * 6.2f - 1.2f) * px;
+        if (total_w <= (float)sim_nx * 0.82f) break;
         use_scale--;
     }
 
     const float px = base_unit * (0.62f + 0.44f * (float)use_scale);
-    const float pitch = 6.4f * px;
+    float pitch = 6.4f * px;
+    const float max_span = fmaxf(4.0f, (float)sim_nx * 0.84f - 5.0f * px);
+    if (len > 1 && pitch * (float)(len - 1) > max_span) {
+        pitch = max_span / (float)(len - 1);
+    }
     const float start_x = center_x - 0.5f * (float)(len - 1) * pitch;
 
     for (int i = 0; i < len; i++) {
@@ -320,6 +332,38 @@ void rigid_world_spawn_word(RigidLetterWorld *world, const char *word, int scale
                           start_x + (float)i * pitch, center_y,
                           sim_nx, sim_ny, is_hero, float_tethered);
     }
+}
+
+void rigid_world_spawn_word(RigidLetterWorld *world, const char *word, int scale,
+                            LetterBodyMode mode, float center_x, float center_y,
+                            int sim_nx, int sim_ny, bool is_hero, bool float_tethered)
+{
+    if (!world || !word || word[0] == '\0') return;
+
+    /* On portrait / narrow viewports, stack the 7-letter ASCIIUI hero wordmark
+     * onto two balanced rows ("ASCII" over "UI") so letters stay crisp & tappable. */
+    if (is_hero && strcmp(word, "ASCIIUI") == 0 && (float)sim_nx < (float)sim_ny * 1.05f) {
+        const float base_unit = letter_base_unit(sim_nx, sim_ny);
+        /* Match the row offset to the actual fitted scale of "ASCII" */
+        int fit_s = clampi_r(scale, FLUID_LETTER_MIN_SCALE, FLUID_LETTER_MAX_SCALE);
+        while (fit_s > FLUID_LETTER_MIN_SCALE) {
+            const float px_t = base_unit * (0.62f + 0.44f * (float)fit_s);
+            if ((5.0f * 6.2f - 1.2f) * px_t <= (float)sim_nx * 0.84f) break;
+            fit_s--;
+        }
+        const float px = base_unit * (0.62f + 0.44f * (float)fit_s);
+        const float row_offset = fmaxf(5.5f, 4.6f * px);
+        spawn_single_word_row(world, "ASCII", fit_s, mode,
+                              center_x, center_y - row_offset,
+                              sim_nx, sim_ny, true, float_tethered);
+        spawn_single_word_row(world, "UI", fit_s, mode,
+                              center_x, center_y + row_offset,
+                              sim_nx, sim_ny, true, float_tethered);
+        return;
+    }
+
+    spawn_single_word_row(world, word, scale, mode, center_x, center_y,
+                          sim_nx, sim_ny, is_hero, float_tethered);
 }
 
 bool rigid_world_remove(RigidLetterWorld *world, int idx)

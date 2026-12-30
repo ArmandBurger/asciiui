@@ -9,6 +9,8 @@
 
 #include <stdbool.h>
 
+#define HUD_MAX_TOUCHES 4
+
 typedef struct {
     SimTool active_tool;
     char letter_char;
@@ -25,10 +27,18 @@ typedef struct {
     float type_cursor_gy;
     bool type_cursor_valid;
 
+    /* Multi-touch tracking for up to 4 simultaneous stir fingers */
+    int touch_ids[HUD_MAX_TOUCHES];
+    float touch_prev_gx[HUD_MAX_TOUCHES];
+    float touch_prev_gy[HUD_MAX_TOUCHES];
+    bool touch_active[HUD_MAX_TOUCHES];
+    bool was_multi_touch;
+
     bool dragging_grav_point;
     int dragging_pinned_letter;
 
     float limit_flash_timer;
+    float tilt_notice_timer;
     FluidCursorPreview preview;
 
     double smoothed_sim_ms;

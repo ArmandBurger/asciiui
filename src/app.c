@@ -10,16 +10,29 @@
 
 #define CONFIG_STORAGE_KEY "asciiui.cfg"
 #define UI_BASE_CELL_SCALE 22.0f /* Exact 2:1 downscale of the 44px glyph atlas */
-#define UI_MIN_CELL_SCALE  12.0f
+#define UI_MIN_CELL_SCALE   9.0f
 
 static float compute_ui_cell_scale(int win_w, int win_h, float glyph_aspect)
 {
-    /* Keep UI elements at a static 22px cell size independent of settings.cell_scale;
-     * only shrink smoothly if the viewport itself is too small for the 68x22 submenu. */
-    const float fit_w = (float)win_w / (72.0f * fmaxf(glyph_aspect, 0.4f));
-    const float fit_h = (float)win_h / 25.0f;
+    /* Keep UI at static 22px on standard desktop; on narrow/mobile screens (< 780px),
+     * switch menus to the 44-col compact layout so text stays crisp & tappable (12-18px). */
+    const float ga = fmaxf(glyph_aspect, 0.4f);
+    const float target_cols = (win_w < 780) ? 46.0f : 72.0f;
+    const float fit_w = (float)win_w / (target_cols * ga);
+    const float fit_h = (float)win_h / 26.0f;
     const float s = fminf(UI_BASE_CELL_SCALE, fminf(fit_w, fit_h));
     return fmaxf(UI_MIN_CELL_SCALE, floorf(s));
+}
+
+static float compute_effective_canvas_scale(int win_w, int win_h, float glyph_aspect, int user_scale)
+{
+    /* Non-destructive auto-fit: keep at least ~60 Braille cols x 30 rows on narrow/portrait
+     * screens without overwriting settings.cell_scale so widening restores user preference. */
+    const float ga = fmaxf(glyph_aspect, 0.4f);
+    const float fit_w = (float)win_w / (60.0f * ga);
+    const float fit_h = (float)win_h / 30.0f;
+    const float auto_cap = fmaxf(10.0f, floorf(fminf(fit_w, fit_h)));
+    return fminf((float)user_scale, auto_cap);
 }
 
 static float current_viewport_aspect(void)
@@ -80,7 +93,8 @@ static void update_viewport_and_grid(App *app, float dt, double time_sec)
         app->pending_aspect_sync = true;
     }
 
-    const float target_scale = (float)app->settings.cell_scale;
+    const float target_scale = compute_effective_canvas_scale(
+        win_w, win_h, app->renderer.glyph_aspect, app->settings.cell_scale);
     if (app->settings.animations) {
         const float ease = 1.0f - expf(-dt * 18.0f);
         app->display_cell_scale += (target_scale - app->display_cell_scale) * ease;
@@ -315,7 +329,8 @@ bool app_init(App *app)
     app->last_window_focused = IsWindowFocused();
     app->last_monitor_hz = platform_get_monitor_hz();
     platform_set_frame_pace(app->hud.frame_pace, app->last_window_focused);
-    app->display_cell_scale = (float)app->settings.cell_scale;
+    app->display_cell_scale = compute_effective_canvas_scale(
+        app->last_win_w, app->last_win_h, app->renderer.glyph_aspect, app->settings.cell_scale);
     app->ui_cell_scale = compute_ui_cell_scale(app->last_win_w, app->last_win_h,
                                                app->renderer.glyph_aspect);
     app->last_synced_theme = app->settings.theme;
@@ -397,6 +412,18 @@ void app_frame(void *ctx)
 
     process_requests(app);
 
+    if (app->settings.sim_gravity_dir == SIM_GRAV_DIR_TILT) {
+        float tgx = 0.0f, tgy = 1.0f;
+        const TiltSensorState ts = platform_get_tilt_gravity(&tgx, &tgy);
+        if (ts == TILT_SENSOR_ACTIVE) {
+            app->sim.gravity_tilt_x = tgx;
+            app->sim.gravity_tilt_y = tgy;
+        } else {
+            app->sim.gravity_tilt_x = 0.0f;
+            app->sim.gravity_tilt_y = 1.0f;
+        }
+    }
+
     if (!app->settings.sim_paused) {
         /* Bounded multi-substep accumulator: keeps water at real-time speed through brief
          * OS/compositor swap hiccups while preventing runaway spiral-of-death or background load. */
@@ -420,6 +447,7 @@ void app_frame(void *ctx)
             }
             total_step_ms += app->sim.last_step_ms;
         }
+        fluid_sim_clear_gpu_brushes(&app->sim);
         app->sim.last_step_ms = total_step_ms;
     }
 

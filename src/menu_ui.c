@@ -216,23 +216,71 @@ static void format_marquee_text(MenuScreen screen, const MenuState *state, const
     }
 }
 
+static inline bool menu_is_compact(CellRect pr)
+{
+    return pr.w < 58;
+}
+
+static const char *row_display_label(const SubmenuRowSpec *row, bool compact)
+{
+    if (!compact) return row->label;
+    switch (row->id) {
+        case ID_SIM_SOLVER:        return "SOLVER";
+        case ID_SIM_PRESET:        return "PRESET";
+        case ID_SIM_VIZ:           return "VISUALIZER";
+        case ID_SIM_PALETTE:       return "PALETTE";
+        case ID_SIM_QUALITY:       return "QUALITY";
+        case ID_SIM_SPIGOT:        return "SPIGOT";
+        case ID_SIM_GRAVITY:       return "GRAVITY";
+        case ID_SIM_GRAV_DIR:      return "GRAV DIR";
+        case ID_SIM_VISCOSITY:     return "VISCOSITY";
+        case ID_SIM_LOGO_OBS:      return "HERO WORD";
+        case ID_SIM_HUD:           return "HUD BAR";
+        case ID_SIM_PAUSE:         return "SIM STATE";
+        case ID_SET_CHARSET:       return "CHARSET";
+        case ID_SET_THEME:         return "THEME";
+        case ID_SET_CELL_SCALE:    return "CELL SCALE";
+        case ID_SET_SHADOW_DEPTH:  return "SHADOW";
+        case ID_SET_BACKDROP:      return "BACKDROP";
+        case ID_SET_PANEL_OPACITY: return "OPACITY";
+        case ID_SET_ALWAYS_ON_TOP: return "ON TOP";
+        case ID_SET_DECORATIONS:   return "FRAME";
+        case ID_SET_ANIMATIONS:    return "ANIMATIONS";
+        default:                   return row->label;
+    }
+}
+
+static const char *action_display_label(const ActionSpec *act, bool use_unicode, bool compact)
+{
+    if (!compact) return use_unicode ? act->label_unicode : act->label_ascii;
+    switch (act->id) {
+        case ACT_SIM_CLEAR_WALLS: return "[ CLEAR ]";
+        case ACT_SIM_RESET:       return "[ RESET ]";
+        case ACT_SET_RESET:       return "[ DEFAULTS ]";
+        case ACT_BACK:            return use_unicode ? "[ ◄ BACK ]" : "[ < BACK ]";
+        default:                  return act->label_ascii;
+    }
+}
+
 static CellRect compute_panel_rect(const AsciiGrid *grid, MenuScreen screen)
 {
-    int target_w = MAIN_PANEL_W;
+    const bool narrow = (grid->cols < 70);
+    int target_w = narrow ? 44 : MAIN_PANEL_W;
     int target_h = MAIN_PANEL_H;
 
     if (screen == MENU_SIMULATION || screen == MENU_SETTINGS) {
         const SubmenuLayout layout = get_submenu_layout(screen, NULL, NULL);
         const SubmenuRowSpec *vis[MAX_SUB_ROWS];
         const int vis_count = collect_visible_rows(layout.rows, layout.row_count, vis, MAX_SUB_ROWS);
-        target_w = SUB_PANEL_W;
+        target_w = narrow ? 44 : SUB_PANEL_W;
         target_h = vis_count + 12; /* header(5) + rows + stipple(1) + actions(3) + footer(2) + border(1) */
     }
 
+    const int margin_x = narrow ? 2 : 4;
     CellRect pr;
-    pr.w = (grid->cols - 4 < target_w) ? (grid->cols - 4) : target_w;
+    pr.w = (grid->cols - margin_x < target_w) ? (grid->cols - margin_x) : target_w;
     pr.h = (grid->rows - 2 < target_h) ? (grid->rows - 2) : target_h;
-    if (pr.w < 24) pr.w = (grid->cols > 4) ? grid->cols - 2 : grid->cols;
+    if (pr.w < 30) pr.w = (grid->cols > 2) ? grid->cols - 2 : grid->cols;
     if (pr.h < 12) pr.h = (grid->rows > 2) ? grid->rows - 2 : grid->rows;
 
     pr.x = (grid->cols - pr.w) / 2;
@@ -255,18 +303,28 @@ static void open_screen(MenuState *state, MenuScreen target, bool animated)
     state->dragging_slider = -1;
 }
 
+static int sub_slider_bar_w(CellRect pr)
+{
+    return menu_is_compact(pr) ? 8 : SLIDER_BAR_W;
+}
+
 static int sub_slider_x(CellRect pr)
 {
-    return pr.x + pr.w - 3 - 5 - SLIDER_BAR_W;
+    const int r_pad = menu_is_compact(pr) ? 2 : 3;
+    return pr.x + pr.w - r_pad - 5 - sub_slider_bar_w(pr);
 }
 
 static void cycle_widget_rects(CellRect pr, int ry, CellRect *out_left,
                                CellRect *out_text, CellRect *out_right)
 {
-    const int vx = pr.x + pr.w - 3 - CYCLE_TOTAL_W;
+    const bool compact = menu_is_compact(pr);
+    const int text_w = compact ? 15 : CYCLE_TEXT_W;
+    const int total_w = CYCLE_ARROW_W + text_w + CYCLE_ARROW_W;
+    const int r_pad = compact ? 2 : 3;
+    const int vx = pr.x + pr.w - r_pad - total_w;
     if (out_left)  *out_left  = (CellRect){ vx, ry, CYCLE_ARROW_W, 1 };
-    if (out_text)  *out_text  = (CellRect){ vx + CYCLE_ARROW_W, ry, CYCLE_TEXT_W, 1 };
-    if (out_right) *out_right = (CellRect){ vx + CYCLE_ARROW_W + CYCLE_TEXT_W, ry, CYCLE_ARROW_W, 1 };
+    if (out_text)  *out_text  = (CellRect){ vx + CYCLE_ARROW_W, ry, text_w, 1 };
+    if (out_right) *out_right = (CellRect){ vx + CYCLE_ARROW_W + text_w, ry, CYCLE_ARROW_W, 1 };
 }
 
 static int get_row_int_value(const AppSettings *s, RowId id)
@@ -362,13 +420,18 @@ static void apply_row_delta(MenuState *state, AppSettings *s, const SubmenuRowSp
             s->sim_gravity = (SimGravityMode)util_wrap_int((int)s->sim_gravity, delta, SIM_GRAV_COUNT);
             state->settings_dirty = true;
             break;
-        case ID_SIM_GRAV_DIR:
-            s->sim_gravity_dir = (SimGravityDir)util_wrap_int((int)s->sim_gravity_dir, delta, SIM_GRAV_DIR_COUNT);
+        case ID_SIM_GRAV_DIR: {
+            const int dir_count = platform_is_web() ? SIM_GRAV_DIR_COUNT : (SIM_GRAV_DIR_COUNT - 1);
+            s->sim_gravity_dir = (SimGravityDir)util_wrap_int((int)s->sim_gravity_dir, delta, dir_count);
             if (s->sim_gravity == SIM_GRAV_ZERO) {
                 s->sim_gravity = SIM_GRAV_EARTH;
             }
+            if (s->sim_gravity_dir == SIM_GRAV_DIR_TILT) {
+                platform_request_tilt_gravity();
+            }
             state->settings_dirty = true;
             break;
+        }
         case ID_SIM_LOGO_OBS:
             s->sim_logo_obstacle = !s->sim_logo_obstacle;
             state->settings_dirty = true;
@@ -428,7 +491,7 @@ static void apply_row_slider_t(MenuState *state, AppSettings *s, const SubmenuRo
 static void begin_slider_drag(MenuState *state, const AsciiGrid *grid, CellRect pr, int row_index)
 {
     const int sx = sub_slider_x(pr) + 1;
-    const int inner = SLIDER_BAR_W - 2;
+    const int inner = sub_slider_bar_w(pr) - 2;
     state->dragging_slider = row_index;
     state->drag_slider_x0 = grid->origin_x + ((float)sx + 0.5f) * grid->cell_w;
     state->drag_slider_x1 = grid->origin_x + ((float)(sx + inner - 1) + 0.5f) * grid->cell_w;
@@ -495,11 +558,13 @@ static void activate_main_item(MenuState *state, const AppSettings *settings, in
 
 static CellRect action_button_rect(CellRect pr, int row_count, int action_count, int idx)
 {
+    const bool compact = menu_is_compact(pr);
     const int btn_y = pr.y + 6 + row_count;
-    const int inner_w = pr.w - 8;
-    const int gap = (action_count == 2) ? 2 : 1;
+    const int pad_x = compact ? 2 : 4;
+    const int inner_w = pr.w - pad_x * 2;
+    const int gap = (action_count == 2 && !compact) ? 2 : 1;
     const int base_w = (inner_w - gap * (action_count - 1)) / action_count;
-    const int x = pr.x + 4 + idx * (base_w + gap);
+    const int x = pr.x + pad_x + idx * (base_w + gap);
     const int w = (idx == action_count - 1)
         ? (inner_w - (base_w + gap) * (action_count - 1))
         : base_w;
@@ -556,9 +621,11 @@ static void update_submenu_input(MenuState *state, AppSettings *settings,
 
     if (!mouse_on_grid) return;
 
-    const int row_x = pr.x + 4;
-    const int row_w = pr.w - 6;
+    const bool compact = menu_is_compact(pr);
+    const int row_x = pr.x + (compact ? 2 : 4);
+    const int row_w = pr.w - (compact ? 4 : 6);
     const int sx = sub_slider_x(pr);
+    const int sbw = sub_slider_bar_w(pr);
 
     for (int i = 0; i < row_count; i++) {
         const int ry = pr.y + 5 + i;
@@ -568,8 +635,8 @@ static void update_submenu_input(MenuState *state, AppSettings *settings,
             const SubmenuRowSpec *row = vis[i];
 
             if (row->kind == ROW_CYCLE) {
-                CellRect left_btn, right_btn;
-                cycle_widget_rects(pr, ry, &left_btn, NULL, &right_btn);
+                CellRect left_btn, text_rect, right_btn;
+                cycle_widget_rects(pr, ry, &left_btn, &text_rect, &right_btn);
                 if (util_cell_in_rect(mc, mr, left_btn)) {
                     state->hover_arrow_row = i;
                     state->hover_arrow_dir = -1;
@@ -584,9 +651,14 @@ static void update_submenu_input(MenuState *state, AppSettings *settings,
                         apply_row_delta(state, settings, row, 1);
                         return;
                     }
+                } else if (left_pressed && (compact || platform_is_touch())) {
+                    /* Touch-friendly: tapping left/right half of value cycles smoothly */
+                    const int mid_x = text_rect.x + text_rect.w / 2;
+                    apply_row_delta(state, settings, row, (mc < mid_x) ? -1 : 1);
+                    return;
                 }
             } else if (left_pressed) {
-                if (row->kind == ROW_SLIDER && mc >= sx && mc < sx + SLIDER_BAR_W) {
+                if (row->kind == ROW_SLIDER && mc >= sx && mc < sx + sbw) {
                     begin_slider_drag(state, grid, pr, i);
                     apply_row_slider_t(state, settings, row, slider_drag_t(state, GetMousePosition().x));
                 } else {
@@ -666,11 +738,18 @@ void menu_ui_update(MenuState *state, AppSettings *settings,
         state->dragging_slider = -1;
     }
 
-    /* 4. Hero screen prompt hover/click when closed */
+    /* 4. Hero screen prompt hover/click when closed (wider tap hitbox on touch/compact) */
     if (state->screen == MENU_CLOSED) {
-        state->hero_prompt_hovered = mouse_on_grid &&
-            util_cell_in_rect(mc, mr, state->last_hero_prompt);
-        if (state->hero_prompt_hovered && left_pressed) {
+        CellRect hit_rect = state->last_hero_prompt;
+        if (platform_is_touch() || grid->cols < 56) {
+            hit_rect.x -= 1;
+            hit_rect.w += 2;
+            hit_rect.y -= 1;
+            hit_rect.h += 2;
+        }
+        const bool in_pill = mouse_on_grid && util_cell_in_rect(mc, mr, hit_rect);
+        state->hero_prompt_hovered = in_pill && (!platform_is_touch() || left_down);
+        if (in_pill && left_pressed) {
             open_screen(state, MENU_MAIN, settings->animations);
         }
         return;
@@ -700,8 +779,9 @@ void menu_ui_update(MenuState *state, AppSettings *settings,
             return;
         }
         if (mouse_on_grid) {
-            const int card_x = pr.x + 5;
-            const int card_w = pr.w - 8;
+            const bool compact = menu_is_compact(pr);
+            const int card_x = pr.x + (compact ? 3 : 5);
+            const int card_w = pr.w - (compact ? 6 : 8);
             for (int i = 0; i < MAIN_ITEM_COUNT; i++) {
                 const CellRect crect = { card_x, pr.y + 6 + i * 3, card_w, 2 };
                 if (util_cell_in_rect(mc, mr, crect)) {
@@ -743,8 +823,10 @@ static void draw_panel_shell(AsciiGrid *grid, CellRect pr, const char *marquee_p
     ascii_grid_draw_hline(grid, pr.x + 1, pr.y + 2, pr.w - 2, g->h, palette->border, panel_bg, CELL_FLAG_NONE);
     ascii_grid_set(grid, pr.x + pr.w - 1, pr.y + 2, g->t_right, palette->border, panel_bg, CELL_FLAG_NONE);
 
-    for (int r = pr.y + 3; r < pr.y + pr.h - 2; r++) {
-        ascii_grid_set(grid, pr.x + 2, r, g->gutter, palette->text_muted, panel_bg, CELL_FLAG_NONE);
+    if (!menu_is_compact(pr)) {
+        for (int r = pr.y + 3; r < pr.y + pr.h - 2; r++) {
+            ascii_grid_set(grid, pr.x + 2, r, g->gutter, palette->text_muted, panel_bg, CELL_FLAG_NONE);
+        }
     }
 
     const Color bar_bg = palette->accent;
@@ -770,27 +852,32 @@ static void draw_main_view(AsciiGrid *grid, CellRect pr, const MenuState *state,
                            const AppSettings *settings, const ThemePalette *palette,
                            const GlyphSet *g, double time_sec, Color panel_bg)
 {
+    const bool compact = menu_is_compact(pr);
     char marquee[256];
     format_marquee_text(MENU_MAIN, state, settings, palette, marquee, sizeof(marquee));
-    const char *footer = (settings->charset == CHARSET_UNICODE)
-        ? "[TAB/ESC] CLOSE  ──►  [UP/DN] MOVE  ──►  [ENTER] OPEN"
-        : "[TAB/ESC] CLOSE  -->  [UP/DN] MOVE  -->  [ENTER] OPEN";
+    const char *footer = (compact || platform_is_touch())
+        ? "TAP ITEM TO OPEN | TAP OUTSIDE CLOSE"
+        : ((settings->charset == CHARSET_UNICODE)
+            ? "[TAB/ESC] CLOSE  ──►  [UP/DN] MOVE  ──►  [ENTER] OPEN"
+            : "[TAB/ESC] CLOSE  -->  [UP/DN] MOVE  -->  [ENTER] OPEN");
 
     draw_panel_shell(grid, pr, marquee, footer, settings, palette, g, time_sec, panel_bg);
 
     const unsigned int seed = (unsigned int)(time_sec * 24.0);
-    ascii_grid_set(grid, pr.x + 4, pr.y + 3, g->bullet, palette->accent, panel_bg, CELL_FLAG_NONE);
-    ascii_grid_put_str_decoded(grid, pr.x + 6, pr.y + 3, pr.w - 16,
-                               "ASCIIUI :: COMMAND OVERLAY", state->view_decode, seed + 1u,
+    const int hdr_x = pr.x + (compact ? 2 : 4);
+    ascii_grid_set(grid, hdr_x, pr.y + 3, g->bullet, palette->accent, panel_bg, CELL_FLAG_NONE);
+    ascii_grid_put_str_decoded(grid, hdr_x + 2, pr.y + 3, pr.w - (compact ? 11 : 16),
+                               compact ? "ASCIIUI :: MENU" : "ASCIIUI :: COMMAND OVERLAY",
+                               state->view_decode, seed + 1u,
                                palette->text_primary, panel_bg, CELL_FLAG_NONE);
     ascii_grid_put_str(grid, pr.x + pr.w - 8, pr.y + 3, "v" ASCIIUI_VERSION,
                        palette->text_muted, panel_bg, CELL_FLAG_NONE);
 
-    ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 4, pr.w - 6, g, palette->stipple, panel_bg);
+    ascii_grid_draw_stipple_band(grid, hdr_x, pr.y + 4, pr.w - (compact ? 4 : 6), g, palette->stipple, panel_bg);
 
-    const int box_x = pr.x + 4;
+    const int box_x = pr.x + (compact ? 2 : 4);
     const int box_y = pr.y + 5;
-    const int box_w = pr.w - 6;
+    const int box_w = pr.w - (compact ? 4 : 6);
     const int box_h = 14;
     ascii_grid_draw_box(grid, box_x, box_y, box_w, box_h, g, false, palette->text_muted, panel_bg, CELL_FLAG_NONE);
 
@@ -802,10 +889,10 @@ static void draw_main_view(AsciiGrid *grid, CellRect pr, const MenuState *state,
         is_web ? "[3]  FULLSCREEN" : "[3]  EXIT"
     };
     const char *const descs[MAIN_ITEM_COUNT] = {
-        "Return to floating ASCII water canvas",
-        "Fluid presets, visualizer, quality & flow",
-        "Theme, charset, scale, shadow & window",
-        is_web ? "Toggle browser fullscreen viewport" : "Terminate asciiui process cleanly"
+        compact ? "Back to ASCII water canvas" : "Return to floating ASCII water canvas",
+        compact ? "Presets, palette, quality, flow" : "Fluid presets, visualizer, quality & flow",
+        compact ? "Theme, charset, scale & backdrop" : "Theme, charset, scale, shadow & window",
+        is_web ? "Toggle fullscreen viewport" : "Terminate asciiui process cleanly"
     };
 
     const bool pulse = !settings->animations || ((int)(time_sec * 3.0) % 2 == 0);
@@ -823,27 +910,32 @@ static void draw_main_view(AsciiGrid *grid, CellRect pr, const MenuState *state,
 
         ascii_grid_fill_rect(grid, card_x, row_y, card_w, 2, ' ', fg_title, bg, CELL_FLAG_NONE);
 
-        const int branch_cp = (i == MAIN_ITEM_COUNT - 1) ? g->last_branch : g->branch;
-        ascii_grid_set(grid, card_x + 1, row_y, branch_cp, fg_conn, bg, CELL_FLAG_NONE);
-        ascii_grid_set(grid, card_x + 2, row_y, g->h, fg_conn, bg, CELL_FLAG_NONE);
-        ascii_grid_set(grid, card_x + 3, row_y, g->h, fg_conn, bg, CELL_FLAG_NONE);
-        ascii_grid_set(grid, card_x + 4, row_y, selected ? g->arrow_r : g->h,
-                       fg_conn, bg, CELL_FLAG_NONE);
+        const int text_off = compact ? 3 : 6;
+        if (compact) {
+            ascii_grid_set(grid, card_x + 1, row_y, selected ? g->arrow_r : g->bullet, fg_conn, bg, CELL_FLAG_NONE);
+        } else {
+            const int branch_cp = (i == MAIN_ITEM_COUNT - 1) ? g->last_branch : g->branch;
+            ascii_grid_set(grid, card_x + 1, row_y, branch_cp, fg_conn, bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, card_x + 2, row_y, g->h, fg_conn, bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, card_x + 3, row_y, g->h, fg_conn, bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, card_x + 4, row_y, selected ? g->arrow_r : g->h,
+                           fg_conn, bg, CELL_FLAG_NONE);
 
-        if (i < MAIN_ITEM_COUNT - 1) {
-            ascii_grid_set(grid, card_x + 1, row_y + 1, g->v, fg_conn, bg, CELL_FLAG_NONE);
-            ascii_grid_set(grid, card_x + 1, row_y + 2, g->v, palette->text_muted, panel_bg, CELL_FLAG_NONE);
+            if (i < MAIN_ITEM_COUNT - 1) {
+                ascii_grid_set(grid, card_x + 1, row_y + 1, g->v, fg_conn, bg, CELL_FLAG_NONE);
+                ascii_grid_set(grid, card_x + 1, row_y + 2, g->v, palette->text_muted, panel_bg, CELL_FLAG_NONE);
+            }
         }
 
-        ascii_grid_put_str_decoded(grid, card_x + 6, row_y, card_w - 12,
+        ascii_grid_put_str_decoded(grid, card_x + text_off, row_y, card_w - text_off - 4,
                                    titles[i], state->view_decode, seed + (unsigned int)(i * 19 + 7),
                                    fg_title, bg, CELL_FLAG_NONE);
-        ascii_grid_put_str_decoded(grid, card_x + 6, row_y + 1, card_w - 8,
+        ascii_grid_put_str_decoded(grid, card_x + text_off, row_y + 1, card_w - text_off - 1,
                                    descs[i], state->view_decode, seed + (unsigned int)(i * 31 + 13),
                                    fg_desc, bg, CELL_FLAG_NONE);
 
         if (selected) {
-            const int arrow_x = card_x + card_w - 4;
+            const int arrow_x = card_x + card_w - 3;
             ascii_grid_set(grid, arrow_x, row_y, pulse ? g->arrow_l : ' ', fg_title, bg, CELL_FLAG_NONE);
             ascii_grid_set(grid, arrow_x + 1, row_y, g->arrow_l, fg_title, bg, CELL_FLAG_NONE);
         }
@@ -855,28 +947,37 @@ static void draw_submenu_view(AsciiGrid *grid, CellRect pr, MenuScreen screen, i
                               const ThemePalette *palette, const GlyphSet *g,
                               double time_sec, Color panel_bg)
 {
+    const bool compact = menu_is_compact(pr);
     const SubmenuLayout layout = get_submenu_layout(screen, state, settings);
     const SubmenuRowSpec *vis[MAX_SUB_ROWS];
     const int row_count = collect_visible_rows(layout.rows, layout.row_count, vis, MAX_SUB_ROWS);
 
     char marquee[256];
     format_marquee_text(screen, state, settings, palette, marquee, sizeof(marquee));
-    draw_panel_shell(grid, pr, marquee, layout.footer, settings, palette, g, time_sec, panel_bg);
+    const char *footer = (compact || platform_is_touch())
+        ? "TAP ARROWS/SLIDER | TAP OUTSIDE CLOSE"
+        : layout.footer;
+    draw_panel_shell(grid, pr, marquee, footer, settings, palette, g, time_sec, panel_bg);
 
     const unsigned int seed = (unsigned int)(time_sec * 24.0);
-    ascii_grid_set(grid, pr.x + 4, pr.y + 3, g->bullet, palette->accent, panel_bg, CELL_FLAG_NONE);
-    ascii_grid_put_str_decoded(grid, pr.x + 6, pr.y + 3, pr.w - 22,
-                               layout.heading, state->view_decode, seed + layout.decode_seed_base,
+    const int hdr_x = pr.x + (compact ? 2 : 4);
+    const char *heading = compact
+        ? ((screen == MENU_SIMULATION) ? "SIMULATION" : "SETTINGS")
+        : layout.heading;
+    ascii_grid_set(grid, hdr_x, pr.y + 3, g->bullet, palette->accent, panel_bg, CELL_FLAG_NONE);
+    ascii_grid_put_str_decoded(grid, hdr_x + 2, pr.y + 3, pr.w - (compact ? 14 : 22),
+                               heading, state->view_decode, seed + layout.decode_seed_base,
                                palette->text_primary, panel_bg, CELL_FLAG_NONE);
     const int badge_len = (int)strlen(layout.badge);
     ascii_grid_put_str(grid, pr.x + pr.w - 2 - badge_len, pr.y + 3, layout.badge,
                        palette->text_muted, panel_bg, CELL_FLAG_NONE);
 
-    ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 4, pr.w - 6, g, palette->stipple, panel_bg);
+    ascii_grid_draw_stipple_band(grid, hdr_x, pr.y + 4, pr.w - (compact ? 4 : 6), g, palette->stipple, panel_bg);
 
-    const int row_x = pr.x + 4;
-    const int row_w = pr.w - 6;
+    const int row_x = pr.x + (compact ? 2 : 4);
+    const int row_w = pr.w - (compact ? 4 : 6);
     const int sx = sub_slider_x(pr);
+    const int sbw = sub_slider_bar_w(pr);
 
     for (int i = 0; i < row_count; i++) {
         const SubmenuRowSpec *row = vis[i];
@@ -890,25 +991,31 @@ static void draw_submenu_view(AsciiGrid *grid, CellRect pr, MenuScreen screen, i
 
         ascii_grid_fill_rect(grid, row_x, ry, row_w, 1, ' ', fg, bg, CELL_FLAG_NONE);
 
-        const int br = (i == row_count - 1) ? g->last_branch : g->branch;
-        ascii_grid_set(grid, row_x, ry, br, fg_dim, bg, CELL_FLAG_NONE);
-        ascii_grid_set(grid, row_x + 1, ry, g->h, fg_dim, bg, CELL_FLAG_NONE);
-        ascii_grid_set(grid, row_x + 2, ry, selected ? g->arrow_r : g->h, fg_acc, bg, CELL_FLAG_NONE);
-
-        ascii_grid_put_str_decoded(grid, row_x + 4, ry, 20, row->label,
-                                   state->view_decode, seed + (unsigned int)(i * 17 + layout.decode_seed_base),
-                                   fg, bg, CELL_FLAG_NONE);
+        if (compact) {
+            ascii_grid_set(grid, row_x, ry, selected ? g->arrow_r : g->bullet, fg_acc, bg, CELL_FLAG_NONE);
+            ascii_grid_put_str_decoded(grid, row_x + 2, ry, 11, row_display_label(row, true),
+                                       state->view_decode, seed + (unsigned int)(i * 17 + layout.decode_seed_base),
+                                       fg, bg, CELL_FLAG_NONE);
+        } else {
+            const int br = (i == row_count - 1) ? g->last_branch : g->branch;
+            ascii_grid_set(grid, row_x, ry, br, fg_dim, bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, row_x + 1, ry, g->h, fg_dim, bg, CELL_FLAG_NONE);
+            ascii_grid_set(grid, row_x + 2, ry, selected ? g->arrow_r : g->h, fg_acc, bg, CELL_FLAG_NONE);
+            ascii_grid_put_str_decoded(grid, row_x + 4, ry, 20, row->label,
+                                       state->view_decode, seed + (unsigned int)(i * 17 + layout.decode_seed_base),
+                                       fg, bg, CELL_FLAG_NONE);
+        }
 
         if (row->kind == ROW_SLIDER) {
             const int val = get_row_int_value(settings, row->id);
             const float t = (float)(val - row->min_val) / (float)(row->max_val - row->min_val);
             char val_buf[32];
             snprintf(val_buf, sizeof(val_buf), row->slider_fmt, val);
-            ascii_grid_draw_slider(grid, sx, ry, SLIDER_BAR_W, t, g, fg_dim, fg_acc, bg);
-            ascii_grid_put_str(grid, sx + SLIDER_BAR_W + 1, ry, val_buf, fg, bg, CELL_FLAG_NONE);
+            ascii_grid_draw_slider(grid, sx, ry, sbw, t, g, fg_dim, fg_acc, bg);
+            ascii_grid_put_str(grid, sx + sbw + 1, ry, val_buf, fg, bg, CELL_FLAG_NONE);
         } else if (row->kind == ROW_TOGGLE) {
             const bool on = (get_row_int_value(settings, row->id) != 0);
-            const int vx = pr.x + pr.w - 13;
+            const int vx = pr.x + pr.w - (compact ? 11 : 13);
             ascii_grid_put_str(grid, vx, ry, on ? row->on_text : row->off_text,
                                on ? fg_acc : fg_dim, bg, CELL_FLAG_NONE);
         } else {
@@ -942,12 +1049,12 @@ static void draw_submenu_view(AsciiGrid *grid, CellRect pr, MenuScreen screen, i
         }
     }
 
-    ascii_grid_draw_stipple_band(grid, pr.x + 4, pr.y + 5 + row_count, pr.w - 6, g, palette->stipple, panel_bg);
+    ascii_grid_draw_stipple_band(grid, hdr_x, pr.y + 5 + row_count, pr.w - (compact ? 4 : 6), g, palette->stipple, panel_bg);
 
     const bool use_unicode = (settings->charset == CHARSET_UNICODE);
     for (int a = 0; a < layout.action_count; a++) {
         const CellRect brect = action_button_rect(pr, row_count, layout.action_count, a);
-        const char *label = use_unicode ? layout.actions[a].label_unicode : layout.actions[a].label_ascii;
+        const char *label = action_display_label(&layout.actions[a], use_unicode, compact);
         draw_action_box(grid, brect, label, selected_idx == row_count + a, palette, g, panel_bg);
     }
 }

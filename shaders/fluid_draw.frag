@@ -53,7 +53,7 @@ bool cell_is_crest(ivec2 ic, ivec2 max_cell, float thresh)
         return (ic.x < max_cell.x) ? (fetch_smooth_dens(ic + ivec2(1, 0), max_cell) < thresh) : true;
     } else if (u_gravity_dir == 3) {
         return (ic.x > 0) ? (fetch_smooth_dens(ic - ivec2(1, 0), max_cell) < thresh) : true;
-    } else if (u_gravity_dir == 4) {
+    } else if (u_gravity_dir >= 4) {
         float du = (ic.y > 0) ? fetch_smooth_dens(ic - ivec2(0, 1), max_cell) : 0.0;
         float dd = (ic.y < max_cell.y) ? fetch_smooth_dens(ic + ivec2(0, 1), max_cell) : 0.0;
         float dl = (ic.x > 0) ? fetch_smooth_dens(ic - ivec2(1, 0), max_cell) : 0.0;

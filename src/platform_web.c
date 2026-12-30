@@ -3,37 +3,106 @@
 
 #include <emscripten/emscripten.h>
 #include <emscripten/html5_webgl.h>
+#include <math.h>
 
 static int g_web_resize_pending = 0;
 static int g_web_vw = 1280;
 static int g_web_vh = 720;
+static int g_web_is_touch = 0;
+static int g_safe_top = 0;
+static int g_safe_bottom = 0;
+static int g_safe_left = 0;
+static int g_safe_right = 0;
+static int g_tilt_state = TILT_SENSOR_OFF;
+static float g_tilt_gx = 0.0f;
+static float g_tilt_gy = 1.0f;
 
 EMSCRIPTEN_KEEPALIVE void asciiui_on_web_resize(int w, int h)
 {
-    g_web_vw = (w > 320) ? w : 320;
+    g_web_vw = (w > 240) ? w : 240;
     g_web_vh = (h > 240) ? h : 240;
     g_web_resize_pending = 1;
+}
+
+EMSCRIPTEN_KEEPALIVE void asciiui_on_safe_insets(int top, int bottom, int left, int right)
+{
+    g_safe_top = (top > 0 && top < 120) ? top : 0;
+    g_safe_bottom = (bottom > 0 && bottom < 120) ? bottom : 0;
+    g_safe_left = (left > 0 && left < 120) ? left : 0;
+    g_safe_right = (right > 0 && right < 120) ? right : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE void asciiui_on_tilt_update(float gx, float gy, int state)
+{
+    g_tilt_state = state;
+    if (state == TILT_SENSOR_ACTIVE) {
+        const float len = hypotf(gx, gy);
+        if (len > 0.08f) {
+            const float inv = (len > 1.0f) ? (1.0f / len) : 1.0f;
+            const float tx = gx * inv;
+            const float ty = gy * inv;
+            g_tilt_gx = g_tilt_gx * 0.72f + tx * 0.28f;
+            g_tilt_gy = g_tilt_gy * 0.72f + ty * 0.28f;
+        }
+    }
 }
 
 bool platform_init_window(const AppSettings *settings, const char *title)
 {
     (void)settings;
-    const int init_w = EM_ASM_INT({ return Math.max(320, Math.floor(window.innerWidth)); });
-    const int init_h = EM_ASM_INT({ return Math.max(240, Math.floor(window.innerHeight)); });
+    const int init_w = EM_ASM_INT({
+        var vv = window.visualViewport;
+        return Math.max(240, Math.floor(vv ? vv.width : window.innerWidth));
+    });
+    const int init_h = EM_ASM_INT({
+        var vv = window.visualViewport;
+        return Math.max(240, Math.floor(vv ? vv.height : window.innerHeight));
+    });
     g_web_vw = init_w;
     g_web_vh = init_h;
     g_web_resize_pending = 0;
 
+    g_web_is_touch = EM_ASM_INT({
+        try {
+            var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+            var tp = (navigator.maxTouchPoints && navigator.maxTouchPoints > 0);
+            return (coarse || tp || ('ontouchstart' in window)) ? 1 : 0;
+        } catch (e) { return 0; }
+    });
+
     EM_ASM({
+        function reportInsets() {
+            try {
+                var cs = getComputedStyle(document.documentElement);
+                var t = Math.round(parseFloat(cs.getPropertyValue('--sat')) || 0);
+                var b = Math.round(parseFloat(cs.getPropertyValue('--sab')) || 0);
+                var l = Math.round(parseFloat(cs.getPropertyValue('--sal')) || 0);
+                var r = Math.round(parseFloat(cs.getPropertyValue('--sar')) || 0);
+                if (Module['_asciiui_on_safe_insets']) {
+                    Module['_asciiui_on_safe_insets'](t, b, l, r);
+                }
+            } catch (e) {}
+        }
+        function reportSize() {
+            var vv = window.visualViewport;
+            var w = Math.max(240, Math.floor(vv ? vv.width : window.innerWidth));
+            var h = Math.max(240, Math.floor(vv ? vv.height : window.innerHeight));
+            if (Module['_asciiui_on_web_resize']) {
+                Module['_asciiui_on_web_resize'](w, h);
+            }
+            reportInsets();
+        }
+        reportInsets();
         if (!window['__asciiuiResizeHooked']) {
             window['__asciiuiResizeHooked'] = true;
-            window.addEventListener('resize', function() {
-                if (Module['_asciiui_on_web_resize']) {
-                    Module['_asciiui_on_web_resize'](
-                        Math.max(320, Math.floor(window.innerWidth)),
-                        Math.max(240, Math.floor(window.innerHeight)));
-                }
+            window.addEventListener('resize', reportSize, { passive: true });
+            window.addEventListener('orientationchange', function() {
+                setTimeout(reportSize, 60);
+                setTimeout(reportSize, 240);
             }, { passive: true });
+            if (window.visualViewport) {
+                window.visualViewport.addEventListener('resize', reportSize, { passive: true });
+            }
         }
     });
 
@@ -181,6 +250,82 @@ void platform_run_loop(PlatformFrameFn frame_fn, PlatformShouldExitFn should_exi
 bool platform_is_web(void)
 {
     return true;
+}
+
+bool platform_is_touch(void)
+{
+    if (!g_web_is_touch) {
+        g_web_is_touch = EM_ASM_INT({ return window['__asciiuiTouchSeen'] ? 1 : 0; });
+    }
+    return g_web_is_touch != 0;
+}
+
+void platform_get_safe_insets(int *top, int *bottom, int *left, int *right)
+{
+    if (top) *top = g_safe_top;
+    if (bottom) *bottom = g_safe_bottom;
+    if (left) *left = g_safe_left;
+    if (right) *right = g_safe_right;
+}
+
+void platform_request_tilt_gravity(void)
+{
+    EM_ASM({
+        if (!window.DeviceOrientationEvent) {
+            if (Module['_asciiui_on_tilt_update']) Module['_asciiui_on_tilt_update'](0, 1, 2);
+            return;
+        }
+        function attachOrientation() {
+            if (window['__asciiuiTiltHooked']) {
+                if (Module['_asciiui_on_tilt_update']) Module['_asciiui_on_tilt_update'](0, 1, 1);
+                return;
+            }
+            window['__asciiuiTiltHooked'] = true;
+            var gotEvent = false;
+            window.addEventListener('deviceorientation', function(e) {
+                if (e.beta === null || e.gamma === null) return;
+                gotEvent = true;
+                var rad = Math.PI / 180.0;
+                var sx = Math.sin((e.gamma || 0) * rad);
+                var sy = Math.sin((e.beta || 0) * rad);
+                var ang = (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === 'number')
+                    ? window.screen.orientation.angle : (typeof window.orientation === 'number' ? window.orientation : 0);
+                var gx = sx, gy = sy;
+                if (ang === 90)       { gx = sy;  gy = -sx; }
+                else if (ang === -90 || ang === 270) { gx = -sy; gy = sx; }
+                else if (ang === 180) { gx = -sx; gy = -sy; }
+                if (Module['_asciiui_on_tilt_update']) {
+                    Module['_asciiui_on_tilt_update'](gx * 1.4, gy * 1.4, 1);
+                }
+            }, { passive: true });
+            /* If desktop browser fires no orientation event within 1.5s, mark unavailable */
+            setTimeout(function() {
+                if (!gotEvent && Module['_asciiui_on_tilt_update']) {
+                    Module['_asciiui_on_tilt_update'](0, 1, 2);
+                }
+            }, 1500);
+        }
+        if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+            DeviceOrientationEvent.requestPermission().then(function(res) {
+                if (res === 'granted') {
+                    attachOrientation();
+                } else if (Module['_asciiui_on_tilt_update']) {
+                    Module['_asciiui_on_tilt_update'](0, 1, 3);
+                }
+            }).catch(function() {
+                if (Module['_asciiui_on_tilt_update']) Module['_asciiui_on_tilt_update'](0, 1, 3);
+            });
+        } else {
+            attachOrientation();
+        }
+    });
+}
+
+TiltSensorState platform_get_tilt_gravity(float *out_gx, float *out_gy)
+{
+    if (out_gx) *out_gx = g_tilt_gx;
+    if (out_gy) *out_gy = g_tilt_gy;
+    return (TiltSensorState)g_tilt_state;
 }
 
 SimQuality platform_recommended_quality(void)
