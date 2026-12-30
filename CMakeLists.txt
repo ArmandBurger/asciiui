@@ -169,6 +169,9 @@ if(EMSCRIPTEN)
         --shell-file "${CMAKE_SOURCE_DIR}/web/shell.html"
         --embed-file "${ASCIIUI_WEB_FONT}@assets/fonts/JetBrainsMono-Web.ttf"
     )
+    set_target_properties(asciiui PROPERTIES
+        LINK_DEPENDS "${CMAKE_SOURCE_DIR}/web/shell.html;${ASCIIUI_WEB_FONT}"
+    )
 else()
     if(OpenMP_C_FOUND)
         if(MINGW)

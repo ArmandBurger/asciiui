@@ -120,7 +120,7 @@
 <pre>╔══════════════════════════════════════════════════════════════╗
 ║<span class="inv">  ASCIIUI // GPU RENDERER FAILED TO INITIALIZE                </span>║
 ╠══════════════════════════════════════════════════════════════╣
-║ <span class="dim">*</span> STATUS : ERR_RENDER_FAULT                                  ║
+║ <span class="dim">*</span> STATUS : <span id="err-status">ERR_RENDER_FAULT                                  </span>║
 ║                                                              ║
 ║ <span class="dim">*</span> This program is fine. GPU / WebGL2 is unavailable on your  ║
 ║   system.                                                    ║
@@ -141,26 +141,28 @@
   var canvas = document.getElementById('canvas');
   var loader = document.getElementById('loader');
   var errBox = document.getElementById('render-error');
+  var errStatus = document.getElementById('err-status');
   var retryBtn = document.getElementById('retry-btn');
   var isReady = false;
+  var hadContextLoss = false;
 
-  function showRenderError() {
+  function showRenderError(reason) {
+    if (reason && console && console.error) {
+      console.error('[asciiui] ERR_RENDER_FAULT:', reason);
+    }
+    if (errStatus && reason) {
+      var tag = ('ERR_RENDER_FAULT [' + reason + ']').slice(0, 50);
+      while (tag.length < 50) tag += ' ';
+      errStatus.textContent = tag;
+    }
     if (loader) loader.classList.add('hidden');
     if (errBox) errBox.classList.remove('hidden');
   }
 
-  function hasWebGL2() {
-    try {
-      var probe = document.createElement('canvas');
-      var gl = probe.getContext('webgl2');
-      if (!gl) return false;
-      var ext = gl.getExtension('WEBGL_lose_context');
-      if (ext) ext.loseContext();
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
+  /* Avoid creating and force-losing a throwaway WebGL2 probe context (Electron / VS Code
+   * webviews share a strict WebGL context budget and treat WEBGL_lose_context harshly).
+   * Let raylib create the single real WebGL2 context and report failure via __asciiuiRenderError. */
+  var webgl2ApiOk = (typeof window.WebGL2RenderingContext !== 'undefined');
 
   if (retryBtn) {
     retryBtn.addEventListener('click', function () {
@@ -168,7 +170,9 @@
     });
   }
 
-  window.__asciiuiRenderError = showRenderError;
+  window.__asciiuiRenderError = function () {
+    showRenderError('INIT_FAIL');
+  };
 
   window.__asciiuiReady = function () {
     isReady = true;
@@ -182,7 +186,12 @@
 
   canvas.addEventListener('webglcontextlost', function (e) {
     e.preventDefault();
-    showRenderError();
+    hadContextLoss = true;
+    showRenderError('CTX_LOST');
+  }, false);
+
+  canvas.addEventListener('webglcontextrestored', function () {
+    if (hadContextLoss) window.location.reload();
   }, false);
 
   /* Keep keyboard & zoom shortcuts inside the ASCII canvas */
@@ -207,16 +216,15 @@
     }
   }, { passive: true });
 
-  var webgl2Ok = hasWebGL2();
-  if (!webgl2Ok) {
-    showRenderError();
+  if (!webgl2ApiOk) {
+    showRenderError('NO_WEBGL2_API');
   }
 
   window.Module = {
     canvas: canvas,
-    noInitialRun: !webgl2Ok,
-    onAbort: function () {
-      if (!isReady) showRenderError();
+    noInitialRun: !webgl2ApiOk,
+    onAbort: function (what) {
+      if (!isReady) showRenderError(what ? 'WASM_ABORT' : 'ABORT');
     },
     printErr: function (text) {
       if (console && console.error) console.error(text);
