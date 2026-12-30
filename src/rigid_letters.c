@@ -674,8 +674,9 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
 
     const int nxp = nx + 1;
     const bool use_probe = (probe_rgba != NULL && probe_w > 0 && probe_h > 0);
-    const float probe_vel_scale = fmaxf(14.0f, (float)nx * 0.26f);
-    const float max_lin_v = (float)nx * 0.70f;
+    const float char_dim = fmaxf((float)nx, (float)ny);
+    const float probe_vel_scale = fmaxf(14.0f, char_dim * 0.26f);
+    const float max_lin_v = char_dim * 0.70f;
     const float max_omega = 10.0f;
     const float unif_g_mag = fast_hypot_r(grav->gx, grav->gy);
     const float unif_g_dir_x = (unif_g_mag > 1e-4f) ? (grav->gx / unif_g_mag) : 0.0f;
@@ -762,10 +763,12 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
                 }
             }
 
-            const int min_wet = (open_cnt >= 3) ? 2 : 1;
-            if (open_cnt == 0 || wet_cnt < min_wet) continue;
+            /* Require at least 2 open & wet neighbors and normalize by at least 4 samples
+             * so a tiny droplet trapped in the seam between two touching letters cannot
+             * spoof full submersion or water drag in mid-air. */
+            if (open_cnt < 2 || wet_cnt < 2) continue;
 
-            const float avg_fill = fill_sum / (float)open_cnt;
+            const float avg_fill = fill_sum / fmaxf((float)open_cnt, 4.0f);
             if (avg_fill < 0.22f) continue;
 
             float loc_gx = 0.0f, loc_gy = 0.0f, g_dist = 1e6f;
@@ -811,9 +814,11 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
                     d_b1 = sample_grid(density, nx, ny, bx1, by1);
                     d_b2 = sample_grid(density, nx, ny, bx2, by2);
                 }
-                const float s_b1 = solid_sdf ? sample_grid(solid_sdf, nx, ny, bx1, by1) : 1.0f;
+                /* Only static painted walls (user_wall_sdf), tank boundaries, gravity core,
+                 * or connected water provide hydrostatic support—never another falling letter. */
+                const float uw_b1 = user_wall_sdf ? sample_grid(user_wall_sdf, nx, ny, bx1, by1) : 1.0f;
                 const float d_sup = fmaxf(d_b1, d_b2);
-                if (near_floor || near_core || s_b1 <= 0.0f) {
+                if (near_floor || near_core || uw_b1 <= 0.0f) {
                     buoy_gate = 1.0f;
                 } else if (d_sup > 0.22f) {
                     buoy_gate = clampf_r((d_sup - 0.18f) / 0.55f, 0.0f, 1.0f);
@@ -1006,10 +1011,13 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
                 const float rad = 0.50f * (a->pixel_size + b->pixel_size);
                 const float rad2 = rad * rad;
 
-                /* Find deepest contact point between occupied glyph pixels */
-                float best_pen = 0.0f;
-                float best_nx = 0.0f, best_ny = 0.0f;
-                float best_cx = 0.0f, best_cy = 0.0f;
+                /* Compute penetration-weighted average normal & contact point across all
+                 * overlapping pixel pairs so flat letter edges slide smoothly instead of
+                 * snagging on individual circle-pixel "gear teeth". */
+                float max_pen = 0.0f;
+                float sum_w = 0.0f;
+                float sum_nx = 0.0f, sum_ny = 0.0f;
+                float sum_cx = 0.0f, sum_cy = 0.0f;
 
                 for (int ka = 0; ka < a->cell_count; ka++) {
                     const float ax = a->x + (a->cell_lx[ka] * ca_a - a->cell_ly[ka] * sa_a);
@@ -1023,21 +1031,30 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
                         if (d2 < rad2 && d2 > 1e-8f) {
                             const float d = sqrtf(d2);
                             const float pen = rad - d;
-                            if (pen > best_pen) {
-                                best_pen = pen;
-                                best_nx = dx / d;
-                                best_ny = dy / d;
-                                best_cx = 0.5f * (ax + bx);
-                                best_cy = 0.5f * (ay + by);
-                            }
+                            if (pen > max_pen) max_pen = pen;
+                            const float inv_d = 1.0f / d;
+                            sum_nx += (dx * inv_d) * pen;
+                            sum_ny += (dy * inv_d) * pen;
+                            sum_cx += 0.5f * (ax + bx) * pen;
+                            sum_cy += 0.5f * (ay + by) * pen;
+                            sum_w += pen;
                         }
                     }
                 }
 
-                if (best_pen <= 0.0f) continue;
+                if (max_pen <= 0.0f || sum_w <= 1e-6f) continue;
+
+                const float nlen = fast_hypot_r(sum_nx, sum_ny);
+                if (nlen <= 1e-5f) continue;
+                const float best_nx = sum_nx / nlen;
+                const float best_ny = sum_ny / nlen;
+                const float best_cx = sum_cx / sum_w;
+                const float best_cy = sum_cy / sum_w;
 
                 const float inv_m_sum = a->inv_mass + b->inv_mass;
-                const float corr = best_pen * 0.55f / inv_m_sum;
+                const float slop = 0.04f * rad;
+                const float eff_pen = fmaxf(0.0f, max_pen - slop);
+                const float corr = eff_pen * 0.50f / inv_m_sum;
                 a->x -= best_nx * corr * a->inv_mass;
                 a->y -= best_ny * corr * a->inv_mass;
                 b->x += best_nx * corr * b->inv_mass;
@@ -1075,7 +1092,7 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
                     apply_impulse(a, -best_nx * jn, -best_ny * jn, rax, ray);
                     apply_impulse(b,  best_nx * jn,  best_ny * jn, rbx, rby);
 
-                    /* Friction */
+                    /* Light sliding friction so touching falling letters don't brake each other */
                     const float tx = -best_ny;
                     const float ty = best_nx;
                     const float vt = rvx * tx + rvy * ty;
@@ -1085,7 +1102,7 @@ static bool rigid_world_step_impl(RigidLetterWorld *world,
                         rat * rat * a->inv_inertia +
                         rbt * rbt * b->inv_inertia;
                     float jt = -vt / fmaxf(kt, 1e-6f);
-                    const float max_f = 0.32f * jn;
+                    const float max_f = 0.10f * jn;
                     jt = clampf_r(jt, -max_f, max_f);
 
                     apply_impulse(a, -tx * jt, -ty * jt, rax, ray);
